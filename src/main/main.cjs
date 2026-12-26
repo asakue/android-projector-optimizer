@@ -261,13 +261,14 @@ ipcMain.handle('adb:set-animation-scale', async (_, { serial, scale }) => {
   return res;
 });
 
-ipcMain.handle('adb:set-picture-settings', async (_, { serial, brightness, sharpness, contrast, backlight, enhanceMode }) => {
-  const res = await adb.setPictureSettings(serial, { brightness, sharpness, contrast, backlight, enhanceMode });
+ipcMain.handle('adb:set-picture-settings', async (_, { serial, brightness, sharpness, contrast, saturation, backlight, enhanceMode }) => {
+  const res = await adb.setPictureSettings(serial, { brightness, sharpness, contrast, saturation, backlight, enhanceMode });
   if (res.success && stateStore) {
     const partial = {};
     if (brightness !== undefined && brightness !== null) partial.brightnessPercent = Number(brightness);
     if (sharpness !== undefined && sharpness !== null) partial.sharpness = Number(sharpness);
     if (contrast !== undefined && contrast !== null) partial.contrast = Number(contrast);
+    if (saturation !== undefined && saturation !== null) partial.saturation = Number(saturation);
     if (backlight !== undefined && backlight !== null) partial.backlight = Number(backlight);
     if (enhanceMode !== undefined && enhanceMode !== null) partial.enhanceMode = Number(enhanceMode);
     const saved = stateStore.saveTweaks(serial, partial);

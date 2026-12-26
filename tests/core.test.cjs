@@ -148,12 +148,13 @@ test('adb parsers: snapshot sections, props, meminfo, storage, thermal, webview,
   assert.equal(picAw.sharpnessSupported, true);
 
   // Real Amlogic SystemControlManager PQ backend
-  const picAml = parsePictureSettings('pq_backend=amlogic_systemcontrol\naml_brightness=55\naml_backlight=100\naml_sharpness=60\naml_contrast=52\naml_pq_mode=0');
+  const picAml = parsePictureSettings('pq_backend=amlogic_systemcontrol\naml_brightness=55\naml_backlight=100\naml_sharpness=60\naml_contrast=52\naml_saturation=68\naml_pq_mode=0');
   assert.equal(picAml.backend, 'amlogic_systemcontrol');
   assert.equal(picAml.brightnessPercent, 55);
   assert.equal(picAml.backlight, 100);
   assert.equal(picAml.sharpness, 60);
   assert.equal(picAml.contrast, 52);
+  assert.equal(picAml.saturation, 68);
   assert.equal(picAml.sharpnessSupported, true);
 
   const dyn = parseDynamicProtected(

@@ -1,6 +1,6 @@
 {
   "name": "android-projector-optimizer",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Android Projector Optimizer - Next-Gen Android Projector Debloater & Optimizer",
   "main": "src/main/main.cjs",
   "scripts": {

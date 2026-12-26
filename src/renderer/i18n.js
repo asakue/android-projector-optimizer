@@ -3,7 +3,7 @@
 export const translations = {
   ru: {
     'brand.title': 'Projector Optimizer',
-    'brand.version': 'Android v1.2.1',
+    'brand.version': 'Android v1.2.2',
     'nav.dashboard': 'Дашборд',
     'nav.debloater': 'Очистка мусора',
     'nav.turbo': 'Турбо & Картинка',
@@ -96,11 +96,12 @@ export const translations = {
     'debloater.confirm_restore': 'Восстановить пакеты, отключенные этой программой, снять ограничения фона и вернуть анимации 1.0x?',
     'debloater.confirm_reboot': 'Перезагрузить проектор?',
 
-    'picture.title': 'Яркость, четкость и контраст',
+    'picture.title': 'Яркость, четкость, контраст и цвет',
     'picture.desc': 'Настраивает реальный аппаратный видеотракт проектора (Amlogic PQ SSM / Allwinner Disp) с проверкой обратного чтения и сохранением после перезагрузки.',
     'picture.brightness': 'Яркость',
     'picture.sharpness': 'Четкость (Sharpness)',
     'picture.contrast': 'Контрастность',
+    'picture.saturation': 'Насыщенность цвета',
     'picture.enhance_mode': 'Режим улучшения:',
     'picture.mode_0': '0 — Выкл (Стандарт)',
     'picture.mode_1': '1 — Мягкое улучшение',
@@ -186,7 +187,7 @@ export const translations = {
 
   en: {
     'brand.title': 'Projector Optimizer',
-    'brand.version': 'Android v1.2.1',
+    'brand.version': 'Android v1.2.2',
     'nav.dashboard': 'Dashboard',
     'nav.debloater': 'Junk Cleaner',
     'nav.turbo': 'Turbo & Picture',
@@ -279,11 +280,12 @@ export const translations = {
     'debloater.confirm_restore': 'Restore packages disabled by this app, remove background limits, and reset animations to 1.0x?',
     'debloater.confirm_reboot': 'Reboot the projector now?',
 
-    'picture.title': 'Brightness, Sharpness & Contrast',
+    'picture.title': 'Brightness, Sharpness, Contrast & Color',
     'picture.desc': 'Adjusts the real hardware picture pipeline (Amlogic PQ SSM / Allwinner Disp) with read-back verification and reboot persistence.',
     'picture.brightness': 'Brightness',
     'picture.sharpness': 'Sharpness',
     'picture.contrast': 'Contrast',
+    'picture.saturation': 'Color Saturation',
     'picture.enhance_mode': 'Enhance Mode:',
     'picture.mode_0': '0 — Off (Standard)',
     'picture.mode_1': '1 — Soft Enhance',

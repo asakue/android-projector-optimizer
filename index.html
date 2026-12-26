@@ -14,7 +14,7 @@
         <div class="brand-logo" id="brand-logo-icon"></div>
         <div class="brand-info">
           <h1 style="font-size: 13px;" data-i18n="brand.title">Projector Optimizer</h1>
-          <span data-i18n="brand.version">Android v1.2.1</span>
+          <span data-i18n="brand.version">Android v1.2.2</span>
         </div>
       </div>
 
@@ -272,10 +272,10 @@
 
       <!-- View 3: Turbo & Picture Tuning -->
       <section class="content-view" id="view-turbo">
-        <!-- Picture Quality Card (Brightness, Sharpness & Contrast) -->
+        <!-- Picture Quality Card (Brightness, Sharpness, Contrast & Color Saturation) -->
         <div class="card" style="margin-bottom: 16px;">
           <div class="card-header">
-            <span class="card-title" data-i18n="picture.title">Яркость, четкость и контраст</span>
+            <span class="card-title" data-i18n="picture.title">Яркость, четкость, контраст и цвет</span>
             <div style="display: flex; align-items: center; gap: 8px;">
               <span id="picture-backend-badge" class="diag-badge diag-ok" style="display: none;">PQ</span>
               <span id="icon-turbo-picture"></span>
@@ -324,6 +324,20 @@
                 <button class="btn btn-secondary pic-ct-preset" data-val="50" style="padding: 3px 8px; font-size: 11px;">50</button>
                 <button class="btn btn-secondary pic-ct-preset" data-val="60" style="padding: 3px 8px; font-size: 11px;">60</button>
                 <button class="btn btn-secondary pic-ct-preset" data-val="70" style="padding: 3px 8px; font-size: 11px;">70</button>
+              </div>
+            </div>
+
+            <div class="slider-control" id="saturation-control-box">
+              <div class="slider-label-row">
+                <span data-i18n="picture.saturation">Насыщенность цвета</span>
+                <span class="slider-val" id="saturation-val-label">50</span>
+              </div>
+              <input type="range" class="range-slider" id="saturation-slider" min="0" max="100" value="50">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button class="btn btn-secondary pic-sat-preset" data-val="30" style="padding: 3px 8px; font-size: 11px;">30</button>
+                <button class="btn btn-secondary pic-sat-preset" data-val="50" style="padding: 3px 8px; font-size: 11px;">50</button>
+                <button class="btn btn-secondary pic-sat-preset" data-val="65" style="padding: 3px 8px; font-size: 11px;">65</button>
+                <button class="btn btn-secondary pic-sat-preset" data-val="80" style="padding: 3px 8px; font-size: 11px;">80</button>
               </div>
             </div>
           </div>

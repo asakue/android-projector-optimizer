@@ -23,7 +23,7 @@
 ### ⬇️ Download
 * **[Download AndroidProjectorOptimizer.exe (Portable)](https://github.com/asakue/android-projector-optimizer/releases/latest)** — Standalone portable binary, ready to run without installation.
 
-### ✨ What's New in v1.2.1
+### ✨ What's New in v1.2.2
 1. **🛡️ Security & Stability Hardening**:
    - Shell-injection-safe `sendText()` (proper POSIX single-quote escaping for ASCII & Cyrillic).
    - Strict package/serial validation and HTTPS-only downloads with redirect safety.
@@ -31,7 +31,7 @@
    - Dynamic protection of active **HOME launcher** and **Recents component** (`com.jm.jmlauncher` conflict resolved).
    - Full HTML escaping (`escapeHtml`), non-blocking toast notifications, and custom confirm dialog.
 2. **🎯 Picture Tuning & Optics Focus Controls**:
-   - **Brightness (`0–100%`)**, **Sharpness (`0–100`)**, and **Display Enhance Mode (`0–3`)** sliders with read-back verification.
+   - **Brightness (`0–100%`)**, **Sharpness (`0–100`)**, **Contrast (`0–100`)**, **Color Saturation (`0–100`)**, and **Display Enhance Mode (`0–3`)** sliders with real hardware read-back verification (Amlogic PQ SSM / Allwinner Disp).
    - Remote **Auto-Focus**, **Focus − / +**, **Keystone & Focus Menu**, selectable focus keycode profiles (`Auto/Standard`, `Allwinner`, `Amlogic`, `PageUp/Dn`), and keyboard shortcuts (`F`, `[`/`-`, `]`/`+`).
 3. **💾 Reboot Persistence Engine**:
    - Every change flushes storage (`sync`) and reads back actual device values to verify.
@@ -54,7 +54,7 @@
 ### ⬇️ Скачивание
 * **[Скачать AndroidProjectorOptimizer.exe (Портативная версия)](https://github.com/asakue/android-projector-optimizer/releases/latest)** — Автономный `.exe` файл, готовый к запуску без установки.
 
-### 🌟 Что нового в v1.2.1
+### 🌟 Что нового в v1.2.2
 1. **🛡️ Безопасность и исправление багов**:
    - Защита от инъекции команд в `sendText()` (экранирование POSIX-кавычками для латиницы и кириллицы).
    - Строгая валидация имён пакетов/серийников и загрузка APK только по HTTPS с проверкой редиректов.

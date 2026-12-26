@@ -331,6 +331,9 @@ function updateDiagnosticsUI(snap) {
     const ctSlider = document.getElementById('contrast-slider');
     const ctLabel = document.getElementById('contrast-val-label');
     const ctBox = document.getElementById('contrast-control-box');
+    const satSlider = document.getElementById('saturation-slider');
+    const satLabel = document.getElementById('saturation-val-label');
+    const satBox = document.getElementById('saturation-control-box');
     const enhSel = document.getElementById('picture-enhance-mode');
     const pqBadge = document.getElementById('picture-backend-badge');
 
@@ -374,6 +377,18 @@ function updateDiagnosticsUI(snap) {
         ctBox.style.opacity = '0.5';
         ctSlider.disabled = true;
         ctLabel.textContent = 'N/A';
+      }
+    }
+    if (satSlider && satLabel && satBox) {
+      if (snap.picture.saturation !== null && snap.picture.saturation !== undefined) {
+        satBox.style.opacity = '1';
+        satSlider.disabled = false;
+        satSlider.value = String(snap.picture.saturation);
+        satLabel.textContent = String(snap.picture.saturation);
+      } else {
+        satBox.style.opacity = '0.5';
+        satSlider.disabled = true;
+        satLabel.textContent = 'N/A';
       }
     }
     if (enhSel && snap.picture.enhanceMode !== undefined) {
@@ -704,14 +719,14 @@ function generateMarkdownReport() {
   const disabledPkgs = (state.packages || []).filter(p => p.isDisabled);
   const bgPkgs = (state.packages || []).filter(p => p.isBgRestricted);
 
-  return `# Android Projector Optimizer v1.2.1 — Report
+  return `# Android Projector Optimizer v1.2.2 — Report
 
 **Date:** ${dateStr}
 **Model:** ${dev.model || 'Unknown'} (${dev.brand || ''} / ${dev.manufacturer || ''})
 **Android:** ${dev.androidVersion || 'N/A'} (API ${dev.sdk || 'N/A'})
 **SoC:** ${(dev.soc || '').toUpperCase()}
 **Resolution / DPI:** ${dev.displaySize || 'N/A'} / ${density.current || 'N/A'} DPI ${density.isCustom ? `(Physical: ${density.physical})` : ''}
-**Brightness / Sharpness:** ${pic.brightnessPercent ?? 'N/A'}% / ${pic.sharpness ?? 'N/A'} (Enhance Mode: ${pic.enhanceMode ?? 0})
+**Brightness / Sharpness / Contrast / Color:** ${pic.brightnessPercent ?? 'N/A'}% / ${pic.sharpness ?? 'N/A'} / ${pic.contrast ?? 'N/A'} / ${pic.saturation ?? 'N/A'} (Enhance Mode: ${pic.enhanceMode ?? 0})
 **Persistence:** ${persist.bootScriptActive ? 'Magisk boot script active' : (persist.isRoot ? 'Root available' : 'Android settings + sync')}
 
 ---
@@ -955,19 +970,24 @@ function setupEvents() {
     if (state.currentDevice) window.electronAPI.openKeystoneSettings(state.currentDevice.serial);
   });
 
-  // Picture Brightness, Sharpness & Contrast Sliders
+  // Picture Brightness, Sharpness, Contrast & Saturation Sliders
   const brSlider = document.getElementById('brightness-slider');
   const brLabel = document.getElementById('brightness-val-label');
   const shSlider = document.getElementById('sharpness-slider');
   const shLabel = document.getElementById('sharpness-val-label');
   const ctSlider = document.getElementById('contrast-slider');
   const ctLabel = document.getElementById('contrast-val-label');
+  const satSlider = document.getElementById('saturation-slider');
+  const satLabel = document.getElementById('saturation-val-label');
   const enhSel = document.getElementById('picture-enhance-mode');
 
   brSlider.addEventListener('input', () => { brLabel.textContent = `${brSlider.value}%`; });
   shSlider.addEventListener('input', () => { shLabel.textContent = shSlider.value; });
   if (ctSlider && ctLabel) {
     ctSlider.addEventListener('input', () => { ctLabel.textContent = ctSlider.value; });
+  }
+  if (satSlider && satLabel) {
+    satSlider.addEventListener('input', () => { satLabel.textContent = satSlider.value; });
   }
 
   document.querySelectorAll('.pic-br-preset').forEach(btn => {
@@ -990,6 +1010,13 @@ function setupEvents() {
       ctLabel.textContent = btn.dataset.val;
     });
   });
+  document.querySelectorAll('.pic-sat-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!satSlider || satSlider.disabled) return;
+      satSlider.value = btn.dataset.val;
+      satLabel.textContent = btn.dataset.val;
+    });
+  });
 
   document.getElementById('btn-apply-picture').addEventListener('click', async () => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') {
@@ -1002,6 +1029,7 @@ function setupEvents() {
     };
     if (!shSlider.disabled) payload.sharpness = parseInt(shSlider.value, 10);
     if (ctSlider && !ctSlider.disabled) payload.contrast = parseInt(ctSlider.value, 10);
+    if (satSlider && !satSlider.disabled) payload.saturation = parseInt(satSlider.value, 10);
 
     const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
     if (res.success) {
@@ -1017,10 +1045,12 @@ function setupEvents() {
     brSlider.value = '50'; brLabel.textContent = '50%';
     if (!shSlider.disabled) { shSlider.value = '50'; shLabel.textContent = '50'; }
     if (ctSlider && !ctSlider.disabled) { ctSlider.value = '50'; ctLabel.textContent = '50'; }
+    if (satSlider && !satSlider.disabled) { satSlider.value = '50'; satLabel.textContent = '50'; }
     enhSel.value = '0';
     const payload = { brightness: 50, enhanceMode: 0 };
     if (!shSlider.disabled) payload.sharpness = 50;
     if (ctSlider && !ctSlider.disabled) payload.contrast = 50;
+    if (satSlider && !satSlider.disabled) payload.saturation = 50;
     const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
     if (res.success) {
       state.picture = res.actual;

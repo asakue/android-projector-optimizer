@@ -211,6 +211,7 @@ function parsePictureSettings(stdout) {
     brightnessMode: 0,
     backlight: null,
     contrast: null,
+    saturation: null,
     sharpness: null,
     sharpnessSupported: false,
     pqMode: null,
@@ -248,6 +249,7 @@ function parsePictureSettings(stdout) {
     const amlBl = parseInt(kv.aml_backlight ?? kv.backlight, 10);
     const amlSh = parseInt(kv.aml_sharpness ?? kv.sharpness, 10);
     const amlCt = parseInt(kv.aml_contrast ?? kv.contrast, 10);
+    const amlSat = parseInt(kv.aml_saturation ?? kv.saturation, 10);
     const amlMode = parseInt(kv.aml_pq_mode ?? kv.pq_mode, 10);
 
     out.backend = 'amlogic_systemcontrol';
@@ -257,6 +259,7 @@ function parsePictureSettings(stdout) {
     }
     if (!isNaN(amlBl) && amlBl >= 0 && amlBl <= 100) out.backlight = amlBl;
     if (!isNaN(amlCt) && amlCt >= 0 && amlCt <= 100) out.contrast = amlCt;
+    if (!isNaN(amlSat) && amlSat >= 0 && amlSat <= 100) out.saturation = amlSat;
     if (!isNaN(amlSh) && amlSh >= 0 && amlSh <= 100) {
       out.sharpness = amlSh;
       out.sharpnessSupported = true;
@@ -279,6 +282,10 @@ function parsePictureSettings(stdout) {
     if (!isNaN(enhBr) && enhBr >= 0 && enhBr <= 100) {
       out.brightnessPercent = enhBr;
       out.brightnessRaw = Math.round((enhBr / 100) * 255);
+    }
+    const enhSat = parseInt(kv.enhance_saturation_sysfs, 10);
+    if (!isNaN(enhSat) && enhSat >= 0 && enhSat <= 100) {
+      out.saturation = enhSat;
     }
     return out;
   }
@@ -383,6 +390,15 @@ function buildMagiskPersistScript(tweaks = {}) {
       `setprop persist.display.sharpness ${sh} 2>/dev/null || true`,
       `setprop persist.sys.pq.sharpness ${sh} 2>/dev/null || true`,
       `[ -w /sys/class/disp/disp/attr/enhance_detail ] && echo ${sh} > /sys/class/disp/disp/attr/enhance_detail 2>/dev/null || true`,
+      ''
+    );
+  }
+
+  if (typeof tweaks.saturation === 'number' && isFinite(tweaks.saturation)) {
+    const sat = Math.max(0, Math.min(100, Math.round(tweaks.saturation)));
+    lines.push(
+      '# Persist display color saturation',
+      `[ -w /sys/class/disp/disp/attr/enhance_saturation ] && echo ${sat} > /sys/class/disp/disp/attr/enhance_saturation 2>/dev/null || true`,
       ''
     );
   }
@@ -726,6 +742,7 @@ echo "screen_brightness_mode=$(settings get system screen_brightness_mode 2>/dev
 echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"
 [ -r /sys/class/disp/disp/attr/enhance_detail ] && echo "enhance_detail_sysfs=$(cat /sys/class/disp/disp/attr/enhance_detail 2>/dev/null)"
 [ -r /sys/class/disp/disp/attr/enhance_bright ] && echo "enhance_bright_sysfs=$(cat /sys/class/disp/disp/attr/enhance_bright 2>/dev/null)"
+[ -r /sys/class/disp/disp/attr/enhance_saturation ] && echo "enhance_saturation_sysfs=$(cat /sys/class/disp/disp/attr/enhance_saturation 2>/dev/null)"
 [ -r /sys/class/backlight/aml-bl/brightness ] && echo "aml_bl_sysfs=$(cat /sys/class/backlight/aml-bl/brightness 2>/dev/null)"
 if [ -f ${AML_PQ_JAR} ] && [ -f ${AML_PQ_DEX_REMOTE} ]; then
   CLASSPATH=${AML_PQ_JAR}:${AML_PQ_DEX_REMOTE} app_process /system/bin AmlPqCli get 2>/dev/null | sed 's/^\\(brightness\\|backlight\\|sharpness\\|contrast\\|saturation\\|pq_mode\\)=/aml_\\1=/'
@@ -1086,7 +1103,7 @@ echo "timezone=$(getprop persist.sys.timezone)"
     return { success: res.success, verified, ntpServer: safeHost, stdout: res.stdout };
   }
 
-  async setPictureSettings(serial, { brightness, sharpness, contrast, backlight, enhanceMode } = {}) {
+  async setPictureSettings(serial, { brightness, sharpness, contrast, saturation, backlight, enhanceMode } = {}) {
     const hasAmlPq = await this.ensureAmlPqHelper(serial).catch(() => false);
     const targetBrPct = (brightness !== undefined && brightness !== null && !isNaN(Number(brightness)))
       ? Math.max(0, Math.min(100, Math.round(Number(brightness))))
@@ -1100,11 +1117,14 @@ echo "timezone=$(getprop persist.sys.timezone)"
     const targetContrast = (contrast !== undefined && contrast !== null && !isNaN(Number(contrast)))
       ? Math.max(0, Math.min(100, Math.round(Number(contrast))))
       : null;
+    const targetSaturation = (saturation !== undefined && saturation !== null && !isNaN(Number(saturation)))
+      ? Math.max(0, Math.min(100, Math.round(Number(saturation))))
+      : null;
     const targetMode = (enhanceMode !== undefined && enhanceMode !== null && !isNaN(Number(enhanceMode)))
       ? Math.max(0, Math.min(3, Math.round(Number(enhanceMode))))
       : null;
 
-    if (targetBrPct === null && targetBl === null && targetSharp === null && targetContrast === null && targetMode === null) {
+    if (targetBrPct === null && targetBl === null && targetSharp === null && targetContrast === null && targetSaturation === null && targetMode === null) {
       return { success: false, verified: false, error: 'Не заданы параметры изображения' };
     }
 
@@ -1115,6 +1135,7 @@ echo "timezone=$(getprop persist.sys.timezone)"
       if (targetBl !== null) batchArgs.push(`backlight=${targetBl}`);
       if (targetSharp !== null) batchArgs.push(`sharpness=${targetSharp}`);
       if (targetContrast !== null) batchArgs.push(`contrast=${targetContrast}`);
+      if (targetSaturation !== null) batchArgs.push(`saturation=${targetSaturation}`);
 
       const lines = [];
       if (batchArgs.length > 0) {
@@ -1141,7 +1162,8 @@ echo "timezone=$(getprop persist.sys.timezone)"
       const brOk = targetBrPct === null || actual.brightnessPercent === targetBrPct;
       const shOk = targetSharp === null || actual.sharpness === targetSharp;
       const ctOk = targetContrast === null || actual.contrast === targetContrast;
-      const verified = res.success && actual.backend === 'amlogic_systemcontrol' && brOk && shOk && ctOk;
+      const satOk = targetSaturation === null || actual.saturation === targetSaturation;
+      const verified = res.success && actual.backend === 'amlogic_systemcontrol' && brOk && shOk && ctOk && satOk;
 
       return {
         success: res.success,
@@ -1166,6 +1188,9 @@ echo "timezone=$(getprop persist.sys.timezone)"
     if (targetSharp !== null) {
       lines.push(`[ -w /sys/class/disp/disp/attr/enhance_detail ] && echo ${targetSharp} > /sys/class/disp/disp/attr/enhance_detail 2>/dev/null || true`);
     }
+    if (targetSaturation !== null) {
+      lines.push(`[ -w /sys/class/disp/disp/attr/enhance_saturation ] && echo ${targetSaturation} > /sys/class/disp/disp/attr/enhance_saturation 2>/dev/null || true`);
+    }
     if (targetMode !== null) {
       lines.push(`setprop persist.display.enhance_mode ${targetMode} 2>/dev/null || true`);
       lines.push(`[ -w /sys/class/disp/disp/attr/enhance_mode ] && echo ${targetMode} > /sys/class/disp/disp/attr/enhance_mode 2>/dev/null || true`);
@@ -1176,6 +1201,7 @@ echo "timezone=$(getprop persist.sys.timezone)"
     lines.push('echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"');
     lines.push('[ -r /sys/class/disp/disp/attr/enhance_detail ] && echo "enhance_detail_sysfs=$(cat /sys/class/disp/disp/attr/enhance_detail 2>/dev/null)"');
     lines.push('[ -r /sys/class/disp/disp/attr/enhance_bright ] && echo "enhance_bright_sysfs=$(cat /sys/class/disp/disp/attr/enhance_bright 2>/dev/null)"');
+    lines.push('[ -r /sys/class/disp/disp/attr/enhance_saturation ] && echo "enhance_saturation_sysfs=$(cat /sys/class/disp/disp/attr/enhance_saturation 2>/dev/null)"');
 
     const res = await this.execShellScript(serial, lines.join('\n'), 12000);
     const actual = parsePictureSettings(res.stdout);
