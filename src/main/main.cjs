@@ -261,16 +261,20 @@ ipcMain.handle('adb:set-animation-scale', async (_, { serial, scale }) => {
   return res;
 });
 
-ipcMain.handle('adb:set-picture-settings', async (_, { serial, brightness, sharpness, enhanceMode }) => {
-  const res = await adb.setPictureSettings(serial, { brightness, sharpness, enhanceMode });
+ipcMain.handle('adb:set-picture-settings', async (_, { serial, brightness, sharpness, contrast, backlight, enhanceMode }) => {
+  const res = await adb.setPictureSettings(serial, { brightness, sharpness, contrast, backlight, enhanceMode });
   if (res.success && stateStore) {
     const partial = {};
     if (brightness !== undefined && brightness !== null) partial.brightnessPercent = Number(brightness);
     if (sharpness !== undefined && sharpness !== null) partial.sharpness = Number(sharpness);
+    if (contrast !== undefined && contrast !== null) partial.contrast = Number(contrast);
+    if (backlight !== undefined && backlight !== null) partial.backlight = Number(backlight);
     if (enhanceMode !== undefined && enhanceMode !== null) partial.enhanceMode = Number(enhanceMode);
     const saved = stateStore.saveTweaks(serial, partial);
-    const bootRes = await adb.syncBootPersistScript(serial, saved).catch(() => null);
-    res.persistMethod = bootRes ? bootRes.method : 'android_settings_only';
+    if (res.persistMethod !== 'amlogic_ssm') {
+      const bootRes = await adb.syncBootPersistScript(serial, saved).catch(() => null);
+      if (bootRes && !res.persistMethod) res.persistMethod = bootRes.method;
+    }
   }
   return res;
 });
@@ -302,7 +306,8 @@ ipcMain.handle('adb:capture-screen', async (_, serial) => adb.captureScreen(seri
 ipcMain.handle('adb:send-key', async (_, { serial, keyCode }) => adb.sendKey(serial, keyCode));
 ipcMain.handle('adb:send-text', async (_, { serial, text }) => adb.sendText(serial, text));
 ipcMain.handle('adb:trigger-autofocus', async (_, { serial, profile }) => adb.triggerAutoFocus(serial, profile));
-ipcMain.handle('adb:adjust-focus', async (_, { serial, direction, profile }) => adb.adjustFocus(serial, direction, profile));
+ipcMain.handle('adb:trigger-auto-keystone', async (_, serial) => adb.triggerAutoKeystone(serial));
+ipcMain.handle('adb:adjust-focus', async (_, { serial, direction, profile, steps }) => adb.adjustFocus(serial, direction, profile, steps));
 ipcMain.handle('adb:open-keystone', async (_, serial) => adb.openKeystoneSettings(serial));
 ipcMain.handle('adb:reboot', async (_, serial) => adb.rebootDevice(serial));
 

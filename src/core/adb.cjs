@@ -12,12 +12,16 @@ const {
 } = require('./security.cjs');
 
 const FOCUS_KEYCODES = {
-  auto: { in: 168, out: 169 },       // KEYCODE_ZOOM_IN / KEYCODE_ZOOM_OUT
-  standard: { in: 168, out: 169 },
-  allwinner: { in: 131, out: 132 },  // KEYCODE_F1 / KEYCODE_F2
-  amlogic: { in: 251, out: 252 },    // Common vendor focus keycodes
-  page: { in: 92, out: 93 }          // KEYCODE_PAGE_UP / KEYCODE_PAGE_DOWN
+  auto: { in: 306, out: 307 },          // Prefer motor0 sysfs, fallback KEYCODE_MOTOR_FF/FR
+  standard: { in: 168, out: 169 },      // KEYCODE_ZOOM_IN / KEYCODE_ZOOM_OUT
+  allwinner: { in: 131, out: 132 },     // KEYCODE_F1 / KEYCODE_F2
+  amlogic: { in: 306, out: 307 },       // Amlogic motor0 / KEYCODE_MOTOR_FF / KEYCODE_MOTOR_FR
+  amlogic_motor: { in: 306, out: 307 },
+  page: { in: 92, out: 93 }             // KEYCODE_PAGE_UP / KEYCODE_PAGE_DOWN
 };
+
+const AML_PQ_JAR = '/vendor/framework/droidlogic.software.core.jar';
+const AML_PQ_DEX_REMOTE = '/data/local/tmp/aml-pq-cli.dex';
 
 function splitSections(stdout) {
   const sections = {};
@@ -170,22 +174,46 @@ function parseNtpStatus(stdout) {
   if (kv.auto_time !== undefined) out.autoTime = kv.auto_time === '1';
   if (kv.auto_time_zone !== undefined) out.autoTimeZone = kv.auto_time_zone === '1';
   if (kv.ntp_server && kv.ntp_server !== 'null') out.ntpServer = kv.ntp_server;
+  if (!out.ntpServer) {
+    const mServer = stdout.match(/mServer='([^']+)'/);
+    if (mServer && mServer[1]) out.ntpServer = mServer[1];
+  }
   if (kv.timezone) out.timezone = kv.timezone;
   if (kv.date) out.dateText = kv.date;
+
+  // Android 10 and older
   const ageMatch = stdout.match(/NTP cache age:\s*(\d+)/i);
   if (ageMatch) {
     out.ntpCacheAge = ageMatch[1];
     out.isSynced = ageMatch[1] !== '9223372036854775807';
+    return out;
+  }
+
+  // Android 12/13+ NtpTrustedTime & TimeDetectorStrategy
+  const mTimeAge = stdout.match(/mTimeResult\.getAgeMillis\(\)=([^\s]+)/);
+  if (mTimeAge) {
+    out.ntpCacheAge = mTimeAge[1];
+    out.isSynced = true;
+    return out;
+  }
+  if (/mTimeResult=TimeResult\{/.test(stdout) || /mLastAutoSystemClockTimeSet=TimestampedValue\{/.test(stdout)) {
+    out.isSynced = true;
+    if (!out.ntpCacheAge) out.ntpCacheAge = 'synced';
   }
   return out;
 }
 
 function parsePictureSettings(stdout) {
   const out = {
+    backend: 'android_brightness_only',
     brightnessRaw: 128,
     brightnessPercent: 50,
     brightnessMode: 0,
-    sharpness: 50,
+    backlight: null,
+    contrast: null,
+    sharpness: null,
+    sharpnessSupported: false,
+    pqMode: null,
     enhanceMode: 0,
     enhanceDetail: null
   };
@@ -197,28 +225,68 @@ function parsePictureSettings(stdout) {
       kv[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
     }
   }
+
+  const brMode = parseInt(kv.screen_brightness_mode, 10);
+  if (!isNaN(brMode)) out.brightnessMode = brMode;
+
   const brRaw = parseInt(kv.screen_brightness, 10);
   if (!isNaN(brRaw) && brRaw >= 0 && brRaw <= 255) {
     out.brightnessRaw = brRaw;
     out.brightnessPercent = Math.round((brRaw / 255) * 100);
   }
-  const brMode = parseInt(kv.screen_brightness_mode, 10);
-  if (!isNaN(brMode)) out.brightnessMode = brMode;
 
-  const sharpCandidates = [kv.picture_sharpness, kv.display_sharpness, kv.enhance_detail_sysfs, kv.persist_enhance_detail, kv.persist_sharpness, kv.persist_pq_sharpness];
-  for (const c of sharpCandidates) {
-    const v = parseInt(c, 10);
-    if (!isNaN(v) && v >= 0 && v <= 100) {
-      out.sharpness = v;
-      break;
-    }
-  }
   const enhMode = parseInt(kv.persist_enhance_mode, 10);
   if (!isNaN(enhMode) && enhMode >= 0 && enhMode <= 3) {
     out.enhanceMode = enhMode;
   }
   const enhDetail = parseInt(kv.enhance_detail_sysfs, 10);
   if (!isNaN(enhDetail)) out.enhanceDetail = enhDetail;
+
+  // Priority 1: Real Amlogic SystemControlManager PQ backend
+  if (kv.pq_backend === 'amlogic_systemcontrol' || kv.aml_brightness !== undefined) {
+    const amlBr = parseInt(kv.aml_brightness ?? kv.brightness, 10);
+    const amlBl = parseInt(kv.aml_backlight ?? kv.backlight, 10);
+    const amlSh = parseInt(kv.aml_sharpness ?? kv.sharpness, 10);
+    const amlCt = parseInt(kv.aml_contrast ?? kv.contrast, 10);
+    const amlMode = parseInt(kv.aml_pq_mode ?? kv.pq_mode, 10);
+
+    out.backend = 'amlogic_systemcontrol';
+    if (!isNaN(amlBr) && amlBr >= 0 && amlBr <= 100) {
+      out.brightnessPercent = amlBr;
+      out.brightnessRaw = Math.round((amlBr / 100) * 255);
+    }
+    if (!isNaN(amlBl) && amlBl >= 0 && amlBl <= 100) out.backlight = amlBl;
+    if (!isNaN(amlCt) && amlCt >= 0 && amlCt <= 100) out.contrast = amlCt;
+    if (!isNaN(amlSh) && amlSh >= 0 && amlSh <= 100) {
+      out.sharpness = amlSh;
+      out.sharpnessSupported = true;
+    }
+    if (!isNaN(amlMode) && amlMode >= 0) {
+      out.pqMode = amlMode;
+      out.enhanceMode = Math.min(3, amlMode);
+    }
+    return out;
+  }
+
+  // Priority 2: Real Allwinner disp enhance sysfs backend
+  if (kv.enhance_detail_sysfs !== undefined && !isNaN(enhDetail)) {
+    out.backend = 'allwinner_disp';
+    if (enhDetail >= 0 && enhDetail <= 100) {
+      out.sharpness = enhDetail;
+      out.sharpnessSupported = true;
+    }
+    const enhBr = parseInt(kv.enhance_bright_sysfs, 10);
+    if (!isNaN(enhBr) && enhBr >= 0 && enhBr <= 100) {
+      out.brightnessPercent = enhBr;
+      out.brightnessRaw = Math.round((enhBr / 100) * 255);
+    }
+    return out;
+  }
+
+  // Priority 3: Generic Android display brightness only (NO fake sharpness!)
+  out.backend = 'android_brightness_only';
+  out.sharpness = null;
+  out.sharpnessSupported = false;
   return out;
 }
 
@@ -389,6 +457,36 @@ class AdbManager {
       }
     }
     this.activeChildProcesses = new Set();
+    const devDex = path.resolve(__dirname, '../../src/assets/aml-pq-cli.dex');
+    const prodDex = path.resolve(process.resourcesPath || '', 'assets/aml-pq-cli.dex');
+    this.amlPqDexLocal = fs.existsSync(devDex) ? devDex : (fs.existsSync(prodDex) ? prodDex : null);
+    this.pqHelperReady = new Set();
+  }
+
+  async ensureAmlPqHelper(serial) {
+    if (!this.amlPqDexLocal || !isValidSerial(serial)) return false;
+    const key = serial || '__default__';
+    if (this.pqHelperReady.has(key)) return true;
+
+    const checkRes = await this.execShellScript(
+      serial,
+      `if [ -f ${AML_PQ_JAR} ]; then echo "HAS_JAR=yes"; [ -f ${AML_PQ_DEX_REMOTE} ] && echo "HAS_DEX=yes" || echo "HAS_DEX=no"; else echo "HAS_JAR=no"; fi`,
+      6000
+    );
+    if (!checkRes.stdout.includes('HAS_JAR=yes')) return false;
+    if (checkRes.stdout.includes('HAS_DEX=yes')) {
+      this.pqHelperReady.add(key);
+      return true;
+    }
+    const pushArgs = serial
+      ? ['-s', serial, 'push', this.amlPqDexLocal, AML_PQ_DEX_REMOTE]
+      : ['push', this.amlPqDexLocal, AML_PQ_DEX_REMOTE];
+    const pushRes = await this.execAdb(pushArgs, 10000);
+    if (pushRes.success) {
+      this.pqHelperReady.add(key);
+      return true;
+    }
+    return false;
   }
 
   killAllProcesses() {
@@ -594,6 +692,7 @@ class AdbManager {
 
   // Batched full device snapshot in ONE ADB shell invocation
   async getFullSnapshot(serial) {
+    await this.ensureAmlPqHelper(serial).catch(() => false);
     const script = `
 echo "===PROPS==="
 getprop
@@ -619,17 +718,28 @@ echo "auto_time_zone=$(settings get global auto_time_zone 2>/dev/null)"
 echo "ntp_server=$(settings get global ntp_server 2>/dev/null)"
 echo "timezone=$(getprop persist.sys.timezone 2>/dev/null)"
 echo "date=$(date 2>/dev/null)"
-dumpsys network_time_update_service 2>/dev/null | grep -E "NTP cache age:"
+dumpsys network_time_update_service 2>/dev/null | grep -E "NTP cache age:|getNtpConnectionInfo|mTimeResult"
+dumpsys time_detector 2>/dev/null | grep -m 1 "mLastAutoSystemClockTimeSet"
 echo "===PICTURE==="
 echo "screen_brightness=$(settings get system screen_brightness 2>/dev/null)"
 echo "screen_brightness_mode=$(settings get system screen_brightness_mode 2>/dev/null)"
-echo "picture_sharpness=$(settings get system picture_sharpness 2>/dev/null)"
-echo "display_sharpness=$(settings get global display_sharpness 2>/dev/null)"
 echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"
-echo "persist_enhance_detail=$(getprop persist.display.enhance_detail 2>/dev/null)"
-echo "persist_sharpness=$(getprop persist.display.sharpness 2>/dev/null)"
-echo "persist_pq_sharpness=$(getprop persist.sys.pq.sharpness 2>/dev/null)"
 [ -r /sys/class/disp/disp/attr/enhance_detail ] && echo "enhance_detail_sysfs=$(cat /sys/class/disp/disp/attr/enhance_detail 2>/dev/null)"
+[ -r /sys/class/disp/disp/attr/enhance_bright ] && echo "enhance_bright_sysfs=$(cat /sys/class/disp/disp/attr/enhance_bright 2>/dev/null)"
+[ -r /sys/class/backlight/aml-bl/brightness ] && echo "aml_bl_sysfs=$(cat /sys/class/backlight/aml-bl/brightness 2>/dev/null)"
+if [ -f ${AML_PQ_JAR} ] && [ -f ${AML_PQ_DEX_REMOTE} ]; then
+  CLASSPATH=${AML_PQ_JAR}:${AML_PQ_DEX_REMOTE} app_process /system/bin AmlPqCli get 2>/dev/null | sed 's/^\\(brightness\\|backlight\\|sharpness\\|contrast\\|saturation\\|pq_mode\\)=/aml_\\1=/'
+fi
+echo "===OPTICS==="
+echo "motor_ctrl=$( [ -w /sys/devices/platform/motor0/motor_ctrl ] && echo yes || echo no )"
+echo "motor_step=$(cat /sys/devices/platform/motor0/motor_step 2>/dev/null)"
+echo "motor_limiter=$(cat /sys/devices/platform/motor0/motor_limiter 2>/dev/null)"
+echo "motor_limiter1=$(cat /sys/devices/platform/motor0/motor_limiter1 2>/dev/null)"
+echo "camera_count=$(dumpsys media.camera 2>/dev/null | grep -m 1 'Number of camera devices:' | sed -E 's/.*:[[:space:]]*([0-9]+).*/\\1/')"
+echo "hysd_pkg=$(pm path com.hysd.hyscreen 2>/dev/null | head -n 1)"
+echo "tcorr_pkg=$(pm path com.softwinner.tcorrection 2>/dev/null | head -n 1)"
+echo "af_prop=$(getprop persist.be.support.autofocus 2>/dev/null)"
+echo "auto_trap=$(getprop persist.sys.auto.trapezoid 2>/dev/null)"
 echo "===ANIM==="
 echo "window=$(settings get global window_animation_scale 2>/dev/null)"
 echo "transition=$(settings get global transition_animation_scale 2>/dev/null)"
@@ -639,6 +749,8 @@ echo "uid=$(id -u 2>/dev/null)"
 echo "magisk_dir=$( [ -d /data/adb/service.d ] && echo yes || echo no )"
 echo "initd_dir=$( [ -d /sdcard/init.d ] && echo yes || echo no )"
 echo "persist_script=$( [ -f /data/adb/service.d/99_projector_optimizer_persist.sh ] && echo yes || echo no )"
+echo "ssm_pq=$( [ -w /mnt/vendor/param/pq/ssm_data ] && echo yes || echo no )"
+echo "aml_jar=$( [ -f ${AML_PQ_JAR} ] && echo yes || echo no )"
 echo "===AWLOG==="
 echo "logpersistd=$(getprop persist.debug.logpersistd 2>/dev/null)"
 echo "logcat_enable=$(getprop persist.debug.logcat.enable 2>/dev/null)"
@@ -651,7 +763,7 @@ cmd package resolve-activity -a android.intent.action.MAIN -c android.intent.cat
 echo "===RECENTS==="
 dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
 `;
-    const res = await this.execShellScript(serial, script, 18000);
+    const res = await this.execShellScript(serial, script, 20000);
     if (!res.success && !res.stdout) return null;
 
     const sec = splitSections(res.stdout);
@@ -665,23 +777,26 @@ dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
     const ntp = parseNtpStatus(sec.NTP || '');
     const picture = parsePictureSettings(sec.PICTURE || '');
 
-    const rootKv = {};
-    for (const l of (sec.ROOT || '').split('\n')) {
-      const i = l.indexOf('=');
-      if (i > 0) rootKv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
-    }
-    const awKv = {};
-    for (const l of (sec.AWLOG || '').split('\n')) {
-      const i = l.indexOf('=');
-      if (i > 0) awKv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
-    }
-    const animKv = {};
-    for (const l of (sec.ANIM || '').split('\n')) {
-      const i = l.indexOf('=');
-      if (i > 0) animKv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
-    }
+    const parseKv = (text) => {
+      const kv = {};
+      for (const l of (text || '').split('\n')) {
+        const i = l.indexOf('=');
+        if (i > 0) kv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+      }
+      return kv;
+    };
+
+    const rootKv = parseKv(sec.ROOT);
+    const awKv = parseKv(sec.AWLOG);
+    const animKv = parseKv(sec.ANIM);
+    const opticsKv = parseKv(sec.OPTICS);
 
     const schedMatch = (sec.SCHED || '').match(/\[([a-z0-9_-]+)\]/i);
+    const tcpPort = props['service.adb.tcp.port'];
+    const wifiAdbEnabled = props['persist.sys.wifi.adb'] === 'true'
+      || (Boolean(tcpPort) && tcpPort !== '-1' && tcpPort !== '0');
+    const motorStepNum = parseInt(opticsKv.motor_step, 10);
+    const camCount = parseInt(opticsKv.camera_count, 10);
 
     return {
       info: {
@@ -695,7 +810,7 @@ dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
         displayDensity: density.current.toString(),
         securityPatch: props['ro.build.version.security_patch'] || 'N/A',
         buildDate: props['ro.build.date'] || 'N/A',
-        wifiAdbEnabled: props['persist.sys.wifi.adb'] === 'true',
+        wifiAdbEnabled,
         ioScheduler: schedMatch ? schedMatch[1] : null
       },
       memory: mem,
@@ -705,6 +820,13 @@ dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
       webview,
       ntp,
       picture,
+      optics: {
+        hasMotorFocus: opticsKv.motor_ctrl === 'yes',
+        motorStep: isNaN(motorStepNum) ? null : motorStepNum,
+        hasCameraAutoFocus: opticsKv.af_prop === 'true' || Boolean(opticsKv.hysd_pkg) || (!isNaN(camCount) && camCount > 0),
+        hasAutoKeystone: Boolean(opticsKv.tcorr_pkg) && opticsKv.auto_trap !== '',
+        cameraCount: isNaN(camCount) ? 0 : camCount
+      },
       animations: {
         window: parseFloat(animKv.window) || 1.0,
         transition: parseFloat(animKv.transition) || 1.0,
@@ -714,7 +836,8 @@ dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
         isRoot: rootKv.uid === '0',
         hasMagiskServiceD: rootKv.magisk_dir === 'yes',
         hasInitD: rootKv.initd_dir === 'yes',
-        bootScriptActive: rootKv.persist_script === 'yes'
+        bootScriptActive: rootKv.persist_script === 'yes',
+        hasNativePqPersist: rootKv.ssm_pq === 'yes' && rootKv.aml_jar === 'yes'
       },
       awlog: {
         logpersistd: awKv.logpersistd === 'true',
@@ -963,73 +1086,119 @@ echo "timezone=$(getprop persist.sys.timezone)"
     return { success: res.success, verified, ntpServer: safeHost, stdout: res.stdout };
   }
 
-  async setPictureSettings(serial, { brightness, sharpness, enhanceMode } = {}) {
-    const lines = [];
-    let targetBrPct = null;
-    let targetBrRaw = null;
-    let targetSharp = null;
-    let targetMode = null;
+  async setPictureSettings(serial, { brightness, sharpness, contrast, backlight, enhanceMode } = {}) {
+    const hasAmlPq = await this.ensureAmlPqHelper(serial).catch(() => false);
+    const targetBrPct = (brightness !== undefined && brightness !== null && !isNaN(Number(brightness)))
+      ? Math.max(0, Math.min(100, Math.round(Number(brightness))))
+      : null;
+    const targetBl = (backlight !== undefined && backlight !== null && !isNaN(Number(backlight)))
+      ? Math.max(0, Math.min(100, Math.round(Number(backlight))))
+      : null;
+    const targetSharp = (sharpness !== undefined && sharpness !== null && !isNaN(Number(sharpness)))
+      ? Math.max(0, Math.min(100, Math.round(Number(sharpness))))
+      : null;
+    const targetContrast = (contrast !== undefined && contrast !== null && !isNaN(Number(contrast)))
+      ? Math.max(0, Math.min(100, Math.round(Number(contrast))))
+      : null;
+    const targetMode = (enhanceMode !== undefined && enhanceMode !== null && !isNaN(Number(enhanceMode)))
+      ? Math.max(0, Math.min(3, Math.round(Number(enhanceMode))))
+      : null;
 
-    if (brightness !== undefined && brightness !== null) {
-      targetBrPct = Math.max(0, Math.min(100, Math.round(Number(brightness))));
-      if (!isNaN(targetBrPct)) {
-        targetBrRaw = Math.round((targetBrPct / 100) * 255);
-        lines.push('settings put system screen_brightness_mode 0');
-        lines.push(`settings put system screen_brightness ${targetBrRaw}`);
-        lines.push(`setprop persist.display.brightness ${targetBrPct} 2>/dev/null || true`);
-        lines.push('for bl in /sys/class/backlight/*/brightness; do');
-        lines.push(`  [ -w "$bl" ] && echo ${targetBrRaw} > "$bl" 2>/dev/null || true`);
-        lines.push('done');
-        lines.push(`[ -w /sys/class/disp/disp/attr/enhance_bright ] && echo ${targetBrPct} > /sys/class/disp/disp/attr/enhance_bright 2>/dev/null || true`);
-      }
-    }
-
-    if (sharpness !== undefined && sharpness !== null) {
-      targetSharp = Math.max(0, Math.min(100, Math.round(Number(sharpness))));
-      if (!isNaN(targetSharp)) {
-        lines.push(`settings put system picture_sharpness ${targetSharp}`);
-        lines.push(`settings put global display_sharpness ${targetSharp}`);
-        lines.push(`setprop persist.display.enhance_detail ${targetSharp} 2>/dev/null || true`);
-        lines.push(`setprop persist.display.sharpness ${targetSharp} 2>/dev/null || true`);
-        lines.push(`setprop persist.sys.pq.sharpness ${targetSharp} 2>/dev/null || true`);
-        lines.push(`[ -w /sys/class/disp/disp/attr/enhance_detail ] && echo ${targetSharp} > /sys/class/disp/disp/attr/enhance_detail 2>/dev/null || true`);
-      }
-    }
-
-    if (enhanceMode !== undefined && enhanceMode !== null) {
-      targetMode = Math.max(0, Math.min(3, Math.round(Number(enhanceMode))));
-      if (!isNaN(targetMode)) {
-        lines.push(`setprop persist.display.enhance_mode ${targetMode} 2>/dev/null || true`);
-        lines.push(`[ -w /sys/class/disp/disp/attr/enhance_mode ] && echo ${targetMode} > /sys/class/disp/disp/attr/enhance_mode 2>/dev/null || true`);
-      }
-    }
-
-    if (lines.length === 0) {
+    if (targetBrPct === null && targetBl === null && targetSharp === null && targetContrast === null && targetMode === null) {
       return { success: false, verified: false, error: 'Не заданы параметры изображения' };
     }
 
+    // Path 1: Real Amlogic SystemControlManager PQ (persists natively in /mnt/vendor/param/pq/ssm_data)
+    if (hasAmlPq) {
+      const batchArgs = [];
+      if (targetBrPct !== null) batchArgs.push(`brightness=${targetBrPct}`);
+      if (targetBl !== null) batchArgs.push(`backlight=${targetBl}`);
+      if (targetSharp !== null) batchArgs.push(`sharpness=${targetSharp}`);
+      if (targetContrast !== null) batchArgs.push(`contrast=${targetContrast}`);
+
+      const lines = [];
+      if (batchArgs.length > 0) {
+        lines.push(`CLASSPATH=${AML_PQ_JAR}:${AML_PQ_DEX_REMOTE} app_process /system/bin AmlPqCli batch ${batchArgs.join(' ')} | sed 's/^\\(brightness\\|backlight\\|sharpness\\|contrast\\|saturation\\|pq_mode\\)=/aml_\\1=/'`);
+      } else {
+        lines.push(`CLASSPATH=${AML_PQ_JAR}:${AML_PQ_DEX_REMOTE} app_process /system/bin AmlPqCli get | sed 's/^\\(brightness\\|backlight\\|sharpness\\|contrast\\|saturation\\|pq_mode\\)=/aml_\\1=/'`);
+      }
+      if (targetBrPct !== null) {
+        const raw = Math.round((targetBrPct / 100) * 255);
+        lines.push('settings put system screen_brightness_mode 0');
+        lines.push(`settings put system screen_brightness ${raw}`);
+      }
+      if (targetMode !== null) {
+        lines.push(`setprop persist.display.enhance_mode ${targetMode} 2>/dev/null || true`);
+      }
+      lines.push('sync');
+      lines.push('echo "screen_brightness=$(settings get system screen_brightness 2>/dev/null)"');
+      lines.push('echo "screen_brightness_mode=$(settings get system screen_brightness_mode 2>/dev/null)"');
+      lines.push('echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"');
+
+      const res = await this.execShellScript(serial, lines.join('\n'), 15000);
+      const actual = parsePictureSettings(res.stdout);
+
+      const brOk = targetBrPct === null || actual.brightnessPercent === targetBrPct;
+      const shOk = targetSharp === null || actual.sharpness === targetSharp;
+      const ctOk = targetContrast === null || actual.contrast === targetContrast;
+      const verified = res.success && actual.backend === 'amlogic_systemcontrol' && brOk && shOk && ctOk;
+
+      return {
+        success: res.success,
+        verified,
+        persistMethod: 'amlogic_ssm',
+        actual,
+        message: verified
+          ? 'Настройки Amlogic PQ применены и сохранены в SSM-память проектора.'
+          : 'Часть параметров Amlogic PQ не подтвердилась при обратном чтении.'
+      };
+    }
+
+    // Path 2: Allwinner disp sysfs / Generic Android fallback
+    const lines = [];
+    let targetBrRaw = null;
+    if (targetBrPct !== null) {
+      targetBrRaw = Math.round((targetBrPct / 100) * 255);
+      lines.push('settings put system screen_brightness_mode 0');
+      lines.push(`settings put system screen_brightness ${targetBrRaw}`);
+      lines.push(`[ -w /sys/class/disp/disp/attr/enhance_bright ] && echo ${targetBrPct} > /sys/class/disp/disp/attr/enhance_bright 2>/dev/null || true`);
+    }
+    if (targetSharp !== null) {
+      lines.push(`[ -w /sys/class/disp/disp/attr/enhance_detail ] && echo ${targetSharp} > /sys/class/disp/disp/attr/enhance_detail 2>/dev/null || true`);
+    }
+    if (targetMode !== null) {
+      lines.push(`setprop persist.display.enhance_mode ${targetMode} 2>/dev/null || true`);
+      lines.push(`[ -w /sys/class/disp/disp/attr/enhance_mode ] && echo ${targetMode} > /sys/class/disp/disp/attr/enhance_mode 2>/dev/null || true`);
+    }
     lines.push('sync');
     lines.push('echo "screen_brightness=$(settings get system screen_brightness 2>/dev/null)"');
     lines.push('echo "screen_brightness_mode=$(settings get system screen_brightness_mode 2>/dev/null)"');
-    lines.push('echo "picture_sharpness=$(settings get system picture_sharpness 2>/dev/null)"');
-    lines.push('echo "display_sharpness=$(settings get global display_sharpness 2>/dev/null)"');
     lines.push('echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"');
-    lines.push('echo "persist_enhance_detail=$(getprop persist.display.enhance_detail 2>/dev/null)"');
+    lines.push('[ -r /sys/class/disp/disp/attr/enhance_detail ] && echo "enhance_detail_sysfs=$(cat /sys/class/disp/disp/attr/enhance_detail 2>/dev/null)"');
+    lines.push('[ -r /sys/class/disp/disp/attr/enhance_bright ] && echo "enhance_bright_sysfs=$(cat /sys/class/disp/disp/attr/enhance_bright 2>/dev/null)"');
 
     const res = await this.execShellScript(serial, lines.join('\n'), 12000);
     const actual = parsePictureSettings(res.stdout);
 
     const brOk = targetBrRaw === null || Math.abs(actual.brightnessRaw - targetBrRaw) <= 2;
-    const shOk = targetSharp === null || actual.sharpness === targetSharp;
+    const shOk = targetSharp === null || (actual.sharpnessSupported && actual.sharpness === targetSharp);
     const verified = res.success && brOk && shOk;
+
+    let msg;
+    if (targetSharp !== null && !actual.sharpnessSupported) {
+      msg = 'Яркость применена. Аппаратная регулировка резкости не поддерживается этой прошивкой.';
+    } else if (verified) {
+      msg = 'Настройки изображения применены и подтверждены.';
+    } else {
+      msg = 'Настройки отправлены (часть параметров зависит от прошивки).';
+    }
 
     return {
       success: res.success,
       verified,
+      persistMethod: actual.backend === 'allwinner_disp' ? 'allwinner_disp' : 'android_settings_only',
       actual,
-      message: verified
-        ? 'Настройки изображения применены, записаны в память и подтверждены.'
-        : 'Настройки отправлены (часть параметров зависит от прошивки).'
+      message: msg
     };
   }
 
@@ -1075,13 +1244,45 @@ echo "REMOVED_OK"
 
   async sendKey(serial, keyCode) {
     const code = parseInt(keyCode, 10);
-    if (isNaN(code) || code < 0 || code > 350) return { success: false };
+    if (isNaN(code) || code < 0 || code > 400) return { success: false };
     const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
     return await this.execAdb([...prefix, 'input', 'keyevent', code.toString()], 4000);
   }
 
   async triggerAutoFocus(serial, profile = 'auto') {
+    const checkScript = `
+echo "motor_ctrl=$( [ -w /sys/devices/platform/motor0/motor_ctrl ] && echo yes || echo no )"
+echo "tcorr_pkg=$(pm path com.softwinner.tcorrection 2>/dev/null | head -n 1)"
+echo "hysd_pkg=$(pm path com.hysd.hyscreen 2>/dev/null | head -n 1)"
+echo "af_prop=$(getprop persist.be.support.autofocus 2>/dev/null)"
+echo "auto_trap=$(getprop persist.sys.auto.trapezoid 2>/dev/null)"
+echo "camera_count=$(dumpsys media.camera 2>/dev/null | grep -m 1 'Number of camera devices:' | sed -E 's/.*:[[:space:]]*([0-9]+).*/\\1/')"
+`;
+    const checkRes = await this.execShellScript(serial, checkScript, 8000);
+    const kv = {};
+    for (const l of (checkRes.stdout || '').split('\n')) {
+      const i = l.indexOf('=');
+      if (i > 0) kv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    }
+    const camCount = parseInt(kv.camera_count, 10);
+    const hasCameraAF = kv.af_prop === 'true' || Boolean(kv.hysd_pkg) || (!isNaN(camCount) && camCount > 0);
+    const hasMotorFocus = kv.motor_ctrl === 'yes';
+    const hasAutoKeystone = Boolean(kv.tcorr_pkg) && kv.auto_trap !== '';
+
+    if (!hasCameraAF) {
+      return {
+        success: false,
+        supported: false,
+        hasMotorFocus,
+        hasAutoKeystone,
+        message: 'На этом проекторе нет камеры автофокуса — используйте ручной мотор-фокус − / + или Авто-трапецию.'
+      };
+    }
+
     const script = `
+if pm path com.hysd.hyscreen >/dev/null 2>&1; then
+  am startservice -n com.hysd.hyscreen/.VAF2S --ei mode 1 --ei firstopen 1 >/dev/null 2>&1 || true
+fi
 input keyevent 80 2>/dev/null || true
 am broadcast -a com.projector.action.AUTO_FOCUS >/dev/null 2>&1 || true
 am broadcast -a android.intent.action.AUTOFOCUS >/dev/null 2>&1 || true
@@ -1089,27 +1290,117 @@ am broadcast -a com.wanbo.action.AUTOFOCUS >/dev/null 2>&1 || true
 am broadcast -a com.xgimi.action.AUTOFOCUS >/dev/null 2>&1 || true
 echo "AF_SENT=${profile}"
 `;
-    const res = await this.execShellScript(serial, script, 6000);
-    return { success: res.success, profile };
+    const res = await this.execShellScript(serial, script, 8000);
+    return {
+      success: res.success,
+      supported: true,
+      profile,
+      message: 'Команда автофокуса отправлена.'
+    };
   }
 
-  async adjustFocus(serial, direction = 'in', profile = 'auto') {
+  async triggerAutoKeystone(serial) {
+    const script = `
+if ! pm path com.softwinner.tcorrection >/dev/null 2>&1; then
+  echo "SUPPORTED=no"
+  exit 0
+fi
+echo "SUPPORTED=yes"
+setprop persist.sys.auto.trapezoid true
+setprop vendor.force.auto.trapezoid true
+sleep 0.5
+echo "FORCE_AFTER=$(getprop vendor.force.auto.trapezoid 2>/dev/null)"
+`;
+    const res = await this.execShellScript(serial, script, 8000);
+    if (!res.stdout.includes('SUPPORTED=yes')) {
+      return {
+        success: false,
+        supported: false,
+        verified: false,
+        message: 'Служба авто-трапеции (tcorrection) не найдена на этом проекторе.'
+      };
+    }
+    const verified = res.stdout.includes('FORCE_AFTER=false');
+    return {
+      success: true,
+      supported: true,
+      verified,
+      message: verified
+        ? 'Авто-коррекция трапеции (G-сенсор) выполнена.'
+        : 'Запрос авто-трапеции отправлен.'
+    };
+  }
+
+  async adjustFocus(serial, direction = 'in', profile = 'auto', steps = 10) {
     const dir = direction === 'out' ? 'out' : 'in';
-    const map = FOCUS_KEYCODES[profile] || FOCUS_KEYCODES.auto;
+    const stepCount = Math.max(1, Math.min(50, parseInt(steps, 10) || 10));
+
+    // Use real stepper motor sysfs driver on Amlogic T950S / motor0 projectors
+    if (profile === 'auto' || profile === 'amlogic' || profile === 'amlogic_motor') {
+      const cmdDir = dir === 'in' ? 1 : 2;
+      const waitSec = Math.min(0.6, Math.max(0.2, stepCount * 0.025)).toFixed(2);
+      const motorScript = `
+if [ -w /sys/devices/platform/motor0/motor_ctrl ]; then
+  BEFORE=$(cat /sys/devices/platform/motor0/motor_step 2>/dev/null)
+  echo "HAS_MOTOR=yes"
+  echo "BEFORE=$BEFORE"
+  echo "${cmdDir},${stepCount}" > /sys/devices/platform/motor0/motor_ctrl
+  sleep ${waitSec}
+  echo "0,1" > /sys/devices/platform/motor0/motor_ctrl
+  AFTER=$(cat /sys/devices/platform/motor0/motor_step 2>/dev/null)
+  setprop persist.cus.motor.current.step "$AFTER" 2>/dev/null || true
+  echo "AFTER=$AFTER"
+else
+  echo "HAS_MOTOR=no"
+fi
+`;
+      const res = await this.execShellScript(serial, motorScript, 6000);
+      if (res.stdout.includes('HAS_MOTOR=yes')) {
+        const bm = res.stdout.match(/BEFORE=(-?\d+)/);
+        const am = res.stdout.match(/AFTER=(-?\d+)/);
+        const beforeStep = bm ? parseInt(bm[1], 10) : null;
+        const afterStep = am ? parseInt(am[1], 10) : null;
+        const verified = beforeStep !== null && afterStep !== null && beforeStep !== afterStep;
+        return {
+          success: res.success,
+          verified,
+          beforeStep,
+          afterStep,
+          method: 'motor0_sysfs'
+        };
+      }
+    }
+
+    const map = FOCUS_KEYCODES[profile] || FOCUS_KEYCODES.standard;
     const code = map[dir];
-    return await this.sendKey(serial, code);
+    const keyRes = await this.sendKey(serial, code);
+    return {
+      ...keyRes,
+      verified: false,
+      method: `keyevent_${code}`
+    };
   }
 
   async openKeystoneSettings(serial) {
     const script = `
-for pkg in com.softwinner.tcorrection com.droidlogic.tcorrection; do
-  if pm path "$pkg" >/dev/null 2>&1; then
-    monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && echo "OPENED=$pkg" && exit 0
+try_start() {
+  OUT=$(am start "$@" 2>&1)
+  if ! echo "$OUT" | grep -qiE "Error:|Exception|does not exist|Unable to resolve"; then
+    echo "OPENED=$2"
+    exit 0
   fi
-done
-am start -a android.settings.DISPLAY_SETTINGS >/dev/null 2>&1 && echo "OPENED=DISPLAY_SETTINGS"
+}
+try_start -n com.softwinner.tcorrection/.projection.ProjectionSettingActivity
+try_start -a action.htcsettings.prjsettings
+try_start -n com.htc.htcsettings/com.htc.activity.KeystonecorrectionActivity
+try_start -a android.settings.DISPLAY_SETTINGS
+echo "OPENED=NONE"
+exit 1
 `;
-    return await this.execShellScript(serial, script, 8000);
+    const res = await this.execShellScript(serial, script, 8000);
+    const m = (res.stdout || '').match(/OPENED=([^\s]+)/);
+    const opened = m && m[1] !== 'NONE' ? m[1] : null;
+    return { success: Boolean(opened), opened, stdout: res.stdout };
   }
 
   // Injection-safe text sender
@@ -1120,8 +1411,25 @@ am start -a android.settings.DISPLAY_SETTINGS >/dev/null 2>&1 && echo "OPENED=DI
     const hasNonAscii = /[^\x00-\x7F]/.test(text);
     if (hasNonAscii) {
       const quoted = escapeShellSingleQuote(text.replace(/[\r\n]+/g, ' '));
-      const script = `cmd clipboard set text ${quoted} >/dev/null 2>&1\ninput keyevent 279`;
-      return await this.execShellScript(serial, script, 6000);
+      const script = `
+OUT=$(cmd clipboard set text ${quoted} 2>&1)
+RC=$?
+if [ $RC -ne 0 ] || echo "$OUT" | grep -qiE "No shell command|Unknown command|Error"; then
+  echo "NO_CLIPBOARD"
+  exit 0
+fi
+input keyevent 279
+echo "PASTE_OK"
+`;
+      const res = await this.execShellScript(serial, script, 6000);
+      if (res.stdout.includes('NO_CLIPBOARD') || !res.stdout.includes('PASTE_OK')) {
+        return {
+          success: false,
+          unsupportedNonAscii: true,
+          error: 'Проектор не поддерживает вставку кириллицы через ADB (нет cmd clipboard). Используйте латиницу или пульт.'
+        };
+      }
+      return { success: true };
     } else {
       const quoted = escapeInputTextAscii(text);
       return await this.execShellScript(serial, `input text ${quoted}`, 5000);
@@ -1251,18 +1559,68 @@ am start -a android.settings.DISPLAY_SETTINGS >/dev/null 2>&1 && echo "OPENED=DI
   }
 
   async openBluetoothSettings(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    return await this.execAdb([...prefix, 'am', 'start', '-a', 'android.settings.BLUETOOTH_SETTINGS'], 5000);
+    const script = `
+try_start() {
+  OUT=$(am start "$@" 2>&1)
+  if ! echo "$OUT" | grep -qiE "Error:|Exception|does not exist|Unable to resolve"; then
+    echo "OPENED=$2"
+    exit 0
+  fi
+}
+try_start -n com.htc.htcsettings/com.htc.activity.BluetoothSettingActivity
+try_start -a android.settings.BLUETOOTH_SETTINGS
+try_start -n com.android.tv.settings/.accessories.AddAccessoryActivity
+try_start -n com.htc.htcsettings/com.htc.activity.HomeActivity
+echo "OPENED=NONE"
+exit 1
+`;
+    const res = await this.execShellScript(serial, script, 8000);
+    const m = (res.stdout || '').match(/OPENED=([^\s]+)/);
+    const opened = m && m[1] !== 'NONE' ? m[1] : null;
+    return { success: Boolean(opened), opened, stdout: res.stdout };
   }
 
   async openSoundSettings(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    return await this.execAdb([...prefix, 'am', 'start', '-a', 'android.settings.SOUND_SETTINGS'], 5000);
+    const script = `
+try_start() {
+  OUT=$(am start "$@" 2>&1)
+  if ! echo "$OUT" | grep -qiE "Error:|Exception|does not exist|Unable to resolve"; then
+    echo "OPENED=$2"
+    exit 0
+  fi
+}
+try_start -n com.droidlogic.tv.settings/.SoundActivity
+try_start -n com.htc.htcsettings/com.htc.activity.AudioActivity
+try_start -a android.settings.SOUND_SETTINGS
+echo "OPENED=NONE"
+exit 1
+`;
+    const res = await this.execShellScript(serial, script, 8000);
+    const m = (res.stdout || '').match(/OPENED=([^\s]+)/);
+    const opened = m && m[1] !== 'NONE' ? m[1] : null;
+    return { success: Boolean(opened), opened, stdout: res.stdout };
   }
 
   async openDisplaySettings(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    return await this.execAdb([...prefix, 'am', 'start', '-a', 'android.settings.DISPLAY_SETTINGS'], 5000);
+    const script = `
+try_start() {
+  OUT=$(am start "$@" 2>&1)
+  if ! echo "$OUT" | grep -qiE "Error:|Exception|does not exist|Unable to resolve"; then
+    echo "OPENED=$2"
+    exit 0
+  fi
+}
+try_start -n com.droidlogic.tv.settings/.pqsettings.PictureModeActivity
+try_start -a action.htcsettings.prjsettings
+try_start -a android.settings.DISPLAY_SETTINGS
+try_start -n com.android.tv.settings/.MainSettings
+echo "OPENED=NONE"
+exit 1
+`;
+    const res = await this.execShellScript(serial, script, 8000);
+    const m = (res.stdout || '').match(/OPENED=([^\s]+)/);
+    const opened = m && m[1] !== 'NONE' ? m[1] : null;
+    return { success: Boolean(opened), opened, stdout: res.stdout };
   }
 
   async exportApk(serial, packageName, destDir) {

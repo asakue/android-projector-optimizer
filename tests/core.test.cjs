@@ -56,11 +56,21 @@ test('security: HTTPS-only download URL validation', () => {
   assert.equal(security.isSafeDownloadUrl('https://evil.example.com/a.apk'), false);
 });
 
-test('security: com.jm.jmlauncher conflict resolved + dynamic HOME/Recents protection', () => {
+test('security: com.jm.jmlauncher conflict resolved + Amlogic & dynamic HOME/Recents protection', () => {
   assert.equal(security.isPackageProtected('com.jm.jmlauncher'), false);
   assert.equal(security.isPackageProtected('com.jm.jmlauncher', new Set(['com.jm.jmlauncher'])), true);
   assert.equal(security.isPackageProtected('com.android.launcher3', ['com.android.launcher3']), true);
   assert.equal(security.isPackageProtected('com.android.systemui'), true);
+  assert.equal(security.isPackageProtected('com.htc.htcsettings'), true);
+  assert.equal(security.isPackageProtected('com.droidlogic.tv.settings'), true);
+  assert.equal(security.isPackageProtected('com.droidlogic'), true);
+  assert.equal(security.isPackageProtected('com.android.tv.settings'), true);
+});
+
+test('bundled aml-pq-cli.dex helper exists and is non-empty', () => {
+  const dexPath = path.resolve(__dirname, '../src/assets/aml-pq-cli.dex');
+  assert.equal(fs.existsSync(dexPath), true);
+  assert.equal(fs.statSync(dexPath).size > 1000, true);
 });
 
 test('StateStore: records, updates, and clears tracked device state', () => {
@@ -116,10 +126,35 @@ test('adb parsers: snapshot sections, props, meminfo, storage, thermal, webview,
   assert.equal(ntp.ntpServer, 'ntp.msk-ix.ru');
   assert.equal(ntp.isSynced, false);
 
-  const pic = parsePictureSettings('screen_brightness=179\nscreen_brightness_mode=0\npicture_sharpness=75\npersist_enhance_mode=2');
-  assert.equal(pic.brightnessPercent, 70);
-  assert.equal(pic.sharpness, 75);
-  assert.equal(pic.enhanceMode, 2);
+  const ntp13 = parseNtpStatus(
+    "auto_time=1\nntp_server=null\ntimezone=Europe/Moscow\ngetNtpConnectionInfo()=NtpConnectionInfo{mServer='time.android.com', mPort='123'}\nmTimeResult=TimeResult{mTimeMillis=1798294474175}\nmTimeResult.getAgeMillis()=PT2H8M55.933S"
+  );
+  assert.equal(ntp13.ntpServer, 'time.android.com');
+  assert.equal(ntp13.isSynced, true);
+  assert.equal(ntp13.ntpCacheAge, 'PT2H8M55.933S');
+
+  // Generic Android without real sharpness sysfs/PQ must NOT fake sharpness
+  const picGeneric = parsePictureSettings('screen_brightness=179\nscreen_brightness_mode=0\npicture_sharpness=75');
+  assert.equal(picGeneric.backend, 'android_brightness_only');
+  assert.equal(picGeneric.brightnessPercent, 70);
+  assert.equal(picGeneric.sharpness, null);
+  assert.equal(picGeneric.sharpnessSupported, false);
+
+  // Real Allwinner disp sysfs backend
+  const picAw = parsePictureSettings('screen_brightness=179\nenhance_detail_sysfs=65\nenhance_bright_sysfs=80\npersist_enhance_mode=2');
+  assert.equal(picAw.backend, 'allwinner_disp');
+  assert.equal(picAw.brightnessPercent, 80);
+  assert.equal(picAw.sharpness, 65);
+  assert.equal(picAw.sharpnessSupported, true);
+
+  // Real Amlogic SystemControlManager PQ backend
+  const picAml = parsePictureSettings('pq_backend=amlogic_systemcontrol\naml_brightness=55\naml_backlight=100\naml_sharpness=60\naml_contrast=52\naml_pq_mode=0');
+  assert.equal(picAml.backend, 'amlogic_systemcontrol');
+  assert.equal(picAml.brightnessPercent, 55);
+  assert.equal(picAml.backlight, 100);
+  assert.equal(picAml.sharpness, 60);
+  assert.equal(picAml.contrast, 52);
+  assert.equal(picAml.sharpnessSupported, true);
 
   const dyn = parseDynamicProtected(
     'packageName=com.google.android.tvlauncher',
@@ -149,13 +184,14 @@ test('persistence engine: buildMagiskPersistScript + sync/readback verification'
   assert.match(script, /\nsync\n/);
 
   const adb = new AdbManager();
+  adb.ensureAmlPqHelper = async () => false;
   const captured = [];
   adb.execShellScript = async (_serial, sc) => {
     captured.push(sc);
     if (sc.includes('screen_brightness=')) {
       return {
         success: true,
-        stdout: 'screen_brightness=204\nscreen_brightness_mode=0\npicture_sharpness=75\ndisplay_sharpness=75\npersist_enhance_mode=2\npersist_enhance_detail=75'
+        stdout: 'screen_brightness=204\nscreen_brightness_mode=0\nenhance_detail_sysfs=75\nenhance_bright_sysfs=80\npersist_enhance_mode=2'
       };
     }
     if (sc.includes('window_animation_scale')) {
@@ -170,6 +206,7 @@ test('persistence engine: buildMagiskPersistScript + sync/readback verification'
   const picRes = await adb.setPictureSettings('SER1', { brightness: 80, sharpness: 75, enhanceMode: 2 });
   assert.equal(picRes.success, true);
   assert.equal(picRes.verified, true);
+  assert.equal(picRes.persistMethod, 'allwinner_disp');
   assert.equal(captured[0].includes('\nsync\n'), true);
 
   const animRes = await adb.setAnimationScale('SER1', 0.5);

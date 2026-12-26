@@ -198,7 +198,10 @@ async function refreshDevices() {
     return;
   }
 
-  let primary = devices.find(d => d.serial === state.preferredSerial) || devices[0];
+  let primary = devices.find(d => d.serial === state.preferredSerial)
+    || devices.find(d => d.state === 'device' && !d.isWifi)
+    || devices.find(d => d.state === 'device')
+    || devices[0];
   const isNew = !state.currentDevice || state.currentDevice.serial !== primary.serial;
   state.currentDevice = primary;
   updateDeviceSelector(devices);
@@ -296,7 +299,10 @@ function updateDiagnosticsUI(snap) {
   const persistBadge = document.getElementById('diag-persist-badge');
   if (snap.persistence) {
     persistBadge.style.display = 'inline-block';
-    if (snap.persistence.bootScriptActive) {
+    if (snap.persistence.hasNativePqPersist) {
+      persistBadge.className = 'diag-badge diag-ok';
+      persistBadge.textContent = 'NATIVE PQ + SYNC';
+    } else if (snap.persistence.bootScriptActive) {
       persistBadge.className = 'diag-badge diag-ok';
       persistBadge.textContent = 'MAGISK PERSIST';
     } else if (snap.persistence.isRoot && snap.persistence.hasMagiskServiceD) {
@@ -322,18 +328,67 @@ function updateDiagnosticsUI(snap) {
     const brLabel = document.getElementById('brightness-val-label');
     const shSlider = document.getElementById('sharpness-slider');
     const shLabel = document.getElementById('sharpness-val-label');
+    const ctSlider = document.getElementById('contrast-slider');
+    const ctLabel = document.getElementById('contrast-val-label');
+    const ctBox = document.getElementById('contrast-control-box');
     const enhSel = document.getElementById('picture-enhance-mode');
+    const pqBadge = document.getElementById('picture-backend-badge');
+
+    if (pqBadge) {
+      pqBadge.style.display = 'inline-block';
+      if (snap.picture.backend === 'amlogic_systemcontrol') {
+        pqBadge.className = 'diag-badge diag-ok';
+        pqBadge.textContent = 'Amlogic PQ (SSM)';
+      } else if (snap.picture.backend === 'allwinner_disp') {
+        pqBadge.className = 'diag-badge diag-ok';
+        pqBadge.textContent = 'Allwinner Disp';
+      } else {
+        pqBadge.className = 'diag-badge diag-warn';
+        pqBadge.textContent = 'Android Display';
+      }
+    }
 
     if (brSlider && brLabel) {
       brSlider.value = String(snap.picture.brightnessPercent);
       brLabel.textContent = `${snap.picture.brightnessPercent}%`;
     }
     if (shSlider && shLabel) {
-      shSlider.value = String(snap.picture.sharpness);
-      shLabel.textContent = String(snap.picture.sharpness);
+      if (snap.picture.sharpnessSupported && snap.picture.sharpness !== null) {
+        shSlider.disabled = false;
+        shSlider.title = '';
+        shSlider.value = String(snap.picture.sharpness);
+        shLabel.textContent = String(snap.picture.sharpness);
+      } else {
+        shSlider.disabled = true;
+        shSlider.title = 'Sharpness is not supported on this firmware';
+        shLabel.textContent = 'N/A';
+      }
+    }
+    if (ctSlider && ctLabel && ctBox) {
+      if (snap.picture.contrast !== null && snap.picture.contrast !== undefined) {
+        ctBox.style.opacity = '1';
+        ctSlider.disabled = false;
+        ctSlider.value = String(snap.picture.contrast);
+        ctLabel.textContent = String(snap.picture.contrast);
+      } else {
+        ctBox.style.opacity = '0.5';
+        ctSlider.disabled = true;
+        ctLabel.textContent = 'N/A';
+      }
     }
     if (enhSel && snap.picture.enhanceMode !== undefined) {
       enhSel.value = String(snap.picture.enhanceMode);
+    }
+  }
+
+  // Motor step badge
+  const motorBadge = document.getElementById('motor-step-badge');
+  if (motorBadge && snap.optics) {
+    if (snap.optics.hasMotorFocus && snap.optics.motorStep !== null) {
+      motorBadge.style.display = 'inline-block';
+      motorBadge.textContent = `${getLang() === 'ru' ? 'шаг' : 'step'}: ${snap.optics.motorStep}`;
+    } else {
+      motorBadge.style.display = 'none';
     }
   }
 }
@@ -649,7 +704,7 @@ function generateMarkdownReport() {
   const disabledPkgs = (state.packages || []).filter(p => p.isDisabled);
   const bgPkgs = (state.packages || []).filter(p => p.isBgRestricted);
 
-  return `# Android Projector Optimizer v1.2 — Report
+  return `# Android Projector Optimizer v1.2.1 — Report
 
 **Date:** ${dateStr}
 **Model:** ${dev.model || 'Unknown'} (${dev.brand || ''} / ${dev.manufacturer || ''})
@@ -900,15 +955,20 @@ function setupEvents() {
     if (state.currentDevice) window.electronAPI.openKeystoneSettings(state.currentDevice.serial);
   });
 
-  // Picture Brightness & Sharpness Sliders
+  // Picture Brightness, Sharpness & Contrast Sliders
   const brSlider = document.getElementById('brightness-slider');
   const brLabel = document.getElementById('brightness-val-label');
   const shSlider = document.getElementById('sharpness-slider');
   const shLabel = document.getElementById('sharpness-val-label');
+  const ctSlider = document.getElementById('contrast-slider');
+  const ctLabel = document.getElementById('contrast-val-label');
   const enhSel = document.getElementById('picture-enhance-mode');
 
   brSlider.addEventListener('input', () => { brLabel.textContent = `${brSlider.value}%`; });
   shSlider.addEventListener('input', () => { shLabel.textContent = shSlider.value; });
+  if (ctSlider && ctLabel) {
+    ctSlider.addEventListener('input', () => { ctLabel.textContent = ctSlider.value; });
+  }
 
   document.querySelectorAll('.pic-br-preset').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -918,8 +978,16 @@ function setupEvents() {
   });
   document.querySelectorAll('.pic-sh-preset').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (shSlider.disabled) return;
       shSlider.value = btn.dataset.val;
       shLabel.textContent = btn.dataset.val;
+    });
+  });
+  document.querySelectorAll('.pic-ct-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!ctSlider || ctSlider.disabled) return;
+      ctSlider.value = btn.dataset.val;
+      ctLabel.textContent = btn.dataset.val;
     });
   });
 
@@ -928,11 +996,14 @@ function setupEvents() {
       showToast(t('common.connect_first'), 'warning');
       return;
     }
-    const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, {
+    const payload = {
       brightness: parseInt(brSlider.value, 10),
-      sharpness: parseInt(shSlider.value, 10),
       enhanceMode: parseInt(enhSel.value, 10)
-    });
+    };
+    if (!shSlider.disabled) payload.sharpness = parseInt(shSlider.value, 10);
+    if (ctSlider && !ctSlider.disabled) payload.contrast = parseInt(ctSlider.value, 10);
+
+    const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
     if (res.success) {
       state.picture = res.actual;
       showToast(`${res.message} [${res.persistMethod || 'sync'}]`, res.verified ? 'success' : 'warning', 4500);
@@ -943,15 +1014,18 @@ function setupEvents() {
 
   document.getElementById('btn-reset-picture').addEventListener('click', async () => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-    brSlider.value = '60'; brLabel.textContent = '60%';
-    shSlider.value = '50'; shLabel.textContent = '50';
+    brSlider.value = '50'; brLabel.textContent = '50%';
+    if (!shSlider.disabled) { shSlider.value = '50'; shLabel.textContent = '50'; }
+    if (ctSlider && !ctSlider.disabled) { ctSlider.value = '50'; ctLabel.textContent = '50'; }
     enhSel.value = '0';
-    const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, {
-      brightness: 60,
-      sharpness: 50,
-      enhanceMode: 0
-    });
-    if (res.success) showToast(res.message, 'success');
+    const payload = { brightness: 50, enhanceMode: 0 };
+    if (!shSlider.disabled) payload.sharpness = 50;
+    if (ctSlider && !ctSlider.disabled) payload.contrast = 50;
+    const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
+    if (res.success) {
+      state.picture = res.actual;
+      showToast(res.message, res.verified ? 'success' : 'warning');
+    }
   });
 
   // Display Density (DPI)
@@ -1085,22 +1159,40 @@ function setupEvents() {
   document.getElementById('btn-remote-voldn').addEventListener('click', () => sendKey(25));
   document.getElementById('btn-remote-power').addEventListener('click', () => sendKey(26));
 
-  // Focus controls
+  // Focus & Optics controls
   const doAutoFocus = async () => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-    await window.electronAPI.triggerAutoFocus(state.currentDevice.serial, getFocusProfile());
-    showToast(t('remote.btn_autofocus'), 'info', 1800);
+    const res = await window.electronAPI.triggerAutoFocus(state.currentDevice.serial, getFocusProfile());
+    if (res && res.supported === false) {
+      showToast(res.message || 'Auto-focus not supported on this projector', 'warning', 4500);
+    } else {
+      showToast(res?.message || t('remote.btn_autofocus'), 'info', 2200);
+    }
     setTimeout(captureProjectorScreen, 500);
   };
   const doFocusStep = async (direction) => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-    await window.electronAPI.adjustFocus(state.currentDevice.serial, direction, getFocusProfile());
+    const res = await window.electronAPI.adjustFocus(state.currentDevice.serial, direction, getFocusProfile(), 10);
+    const motorBadge = document.getElementById('motor-step-badge');
+    if (res && res.method === 'motor0_sysfs' && res.afterStep !== null && motorBadge) {
+      motorBadge.style.display = 'inline-block';
+      motorBadge.textContent = `${getLang() === 'ru' ? 'шаг' : 'step'}: ${res.afterStep}`;
+    }
     setTimeout(captureProjectorScreen, 350);
   };
 
   document.getElementById('btn-remote-autofocus').addEventListener('click', doAutoFocus);
   document.getElementById('btn-remote-focus-in').addEventListener('click', () => doFocusStep('in'));
   document.getElementById('btn-remote-focus-out').addEventListener('click', () => doFocusStep('out'));
+  const akBtn = document.getElementById('btn-remote-autokeystone');
+  if (akBtn) {
+    akBtn.addEventListener('click', async () => {
+      if (!state.currentDevice || state.currentDevice.state !== 'device') return;
+      const res = await window.electronAPI.triggerAutoKeystone(state.currentDevice.serial);
+      showToast(res?.message || t('common.error'), res?.success ? 'success' : 'warning', 3500);
+      setTimeout(captureProjectorScreen, 600);
+    });
+  }
   document.getElementById('btn-remote-keystone').addEventListener('click', () => {
     if (state.currentDevice && state.currentDevice.state === 'device') {
       window.electronAPI.openKeystoneSettings(state.currentDevice.serial);
@@ -1113,7 +1205,11 @@ function setupEvents() {
     const input = document.getElementById('remote-text-input');
     const text = input.value.trim();
     if (text && state.currentDevice && state.currentDevice.state === 'device') {
-      await window.electronAPI.sendText(state.currentDevice.serial, text);
+      const res = await window.electronAPI.sendText(state.currentDevice.serial, text);
+      if (res && res.success === false) {
+        showToast(res.error || t('common.error'), 'warning', 4500);
+        return;
+      }
       input.value = '';
       setTimeout(captureProjectorScreen, 400);
     }

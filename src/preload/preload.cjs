@@ -27,7 +27,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sendKey: (serial, keyCode) => ipcRenderer.invoke('adb:send-key', { serial, keyCode }),
   sendText: (serial, text) => ipcRenderer.invoke('adb:send-text', { serial, text }),
   triggerAutoFocus: (serial, profile) => ipcRenderer.invoke('adb:trigger-autofocus', { serial, profile }),
-  adjustFocus: (serial, direction, profile) => ipcRenderer.invoke('adb:adjust-focus', { serial, direction, profile }),
+  triggerAutoKeystone: (serial) => ipcRenderer.invoke('adb:trigger-auto-keystone', serial),
+  adjustFocus: (serial, direction, profile, steps) => ipcRenderer.invoke('adb:adjust-focus', { serial, direction, profile, steps }),
   openKeystoneSettings: (serial) => ipcRenderer.invoke('adb:open-keystone', serial),
   rebootDevice: (serial) => ipcRenderer.invoke('adb:reboot', serial),
 

@@ -23,7 +23,7 @@
 ### ⬇️ Download
 * **[Download AndroidProjectorOptimizer.exe (Portable)](https://github.com/asakue/android-projector-optimizer/releases/latest)** — Standalone portable binary, ready to run without installation.
 
-### ✨ What's New in v1.2.0
+### ✨ What's New in v1.2.1
 1. **🛡️ Security & Stability Hardening**:
    - Shell-injection-safe `sendText()` (proper POSIX single-quote escaping for ASCII & Cyrillic).
    - Strict package/serial validation and HTTPS-only downloads with redirect safety.
@@ -54,7 +54,7 @@
 ### ⬇️ Скачивание
 * **[Скачать AndroidProjectorOptimizer.exe (Портативная версия)](https://github.com/asakue/android-projector-optimizer/releases/latest)** — Автономный `.exe` файл, готовый к запуску без установки.
 
-### 🌟 Что нового в v1.2.0
+### 🌟 Что нового в v1.2.1
 1. **🛡️ Безопасность и исправление багов**:
    - Защита от инъекции команд в `sendText()` (экранирование POSIX-кавычками для латиницы и кириллицы).
    - Строгая валидация имён пакетов/серийников и загрузка APK только по HTTPS с проверкой редиректов.

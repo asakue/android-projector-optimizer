@@ -33,6 +33,12 @@ const PROTECTED_SYSTEM_PACKAGES = new Set([
   'com.softwinner.tcorrection', // Keystone / Trapezoid hardware correction
   'com.droidlogic.tcorrection',
   'com.droidlogic.tvinput',     // HDMI / AV video input framework
+  'com.droidlogic',             // Amlogic core system service
+  'com.droidlogic.tv.settings', // Amlogic PQ / display / sound settings
+  'com.android.tv.settings',    // Android TV settings
+  'com.htc.htcsettings',        // Vendor projection & BT settings
+  'com.droidlogic.inputmethod.remote', // Remote IME
+  'com.google.android.leanback.ime',   // Leanback TV keyboard
   'com.master.accessibility',   // Virtual remote control cursor (NetflixMouse)
   'com.master.t972',            // Primary projector launcher
   'com.bozee.usbdisplay',       // Screen mirroring daemon

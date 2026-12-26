@@ -14,7 +14,7 @@
         <div class="brand-logo" id="brand-logo-icon"></div>
         <div class="brand-info">
           <h1 style="font-size: 13px;" data-i18n="brand.title">Projector Optimizer</h1>
-          <span data-i18n="brand.version">Android v1.2</span>
+          <span data-i18n="brand.version">Android v1.2.1</span>
         </div>
       </div>
 
@@ -272,16 +272,19 @@
 
       <!-- View 3: Turbo & Picture Tuning -->
       <section class="content-view" id="view-turbo">
-        <!-- Picture Quality Card (Brightness & Sharpness) -->
+        <!-- Picture Quality Card (Brightness, Sharpness & Contrast) -->
         <div class="card" style="margin-bottom: 16px;">
           <div class="card-header">
-            <span class="card-title" data-i18n="picture.title">Яркость и четкость картинки</span>
-            <span id="icon-turbo-picture"></span>
+            <span class="card-title" data-i18n="picture.title">Яркость, четкость и контраст</span>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span id="picture-backend-badge" class="diag-badge diag-ok" style="display: none;">PQ</span>
+              <span id="icon-turbo-picture"></span>
+            </div>
           </div>
           <p style="color: var(--text-secondary); margin-bottom: 14px;" data-i18n="picture.desc">
-            Сохраняет яркость подсветки, четкость (sharpness) и режим улучшения изображения в системных настройках с проверкой записи и автоприменением после перезагрузки (при наличии Magisk/init.d).
+            Настраивает реальный аппаратный видеотракт проектора (Amlogic PQ SSM / Allwinner Disp) с проверкой обратного чтения и сохранением после перезагрузки.
           </p>
-          <div class="picture-grid">
+          <div class="picture-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
             <div class="slider-control">
               <div class="slider-label-row">
                 <span data-i18n="picture.brightness">Яркость</span>
@@ -290,8 +293,9 @@
               <input type="range" class="range-slider" id="brightness-slider" min="0" max="100" value="50">
               <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                 <button class="btn btn-secondary pic-br-preset" data-val="40" style="padding: 3px 8px; font-size: 11px;">40%</button>
-                <button class="btn btn-secondary pic-br-preset" data-val="70" style="padding: 3px 8px; font-size: 11px;">70%</button>
-                <button class="btn btn-secondary pic-br-preset" data-val="100" style="padding: 3px 8px; font-size: 11px;">100%</button>
+                <button class="btn btn-secondary pic-br-preset" data-val="50" style="padding: 3px 8px; font-size: 11px;">50%</button>
+                <button class="btn btn-secondary pic-br-preset" data-val="65" style="padding: 3px 8px; font-size: 11px;">65%</button>
+                <button class="btn btn-secondary pic-br-preset" data-val="80" style="padding: 3px 8px; font-size: 11px;">80%</button>
               </div>
             </div>
 
@@ -306,6 +310,20 @@
                 <button class="btn btn-secondary pic-sh-preset" data-val="50" style="padding: 3px 8px; font-size: 11px;">50</button>
                 <button class="btn btn-secondary pic-sh-preset" data-val="75" style="padding: 3px 8px; font-size: 11px;">75</button>
                 <button class="btn btn-secondary pic-sh-preset" data-val="95" style="padding: 3px 8px; font-size: 11px;">95</button>
+              </div>
+            </div>
+
+            <div class="slider-control" id="contrast-control-box">
+              <div class="slider-label-row">
+                <span data-i18n="picture.contrast">Контрастность</span>
+                <span class="slider-val" id="contrast-val-label">50</span>
+              </div>
+              <input type="range" class="range-slider" id="contrast-slider" min="0" max="100" value="50">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button class="btn btn-secondary pic-ct-preset" data-val="40" style="padding: 3px 8px; font-size: 11px;">40</button>
+                <button class="btn btn-secondary pic-ct-preset" data-val="50" style="padding: 3px 8px; font-size: 11px;">50</button>
+                <button class="btn btn-secondary pic-ct-preset" data-val="60" style="padding: 3px 8px; font-size: 11px;">60</button>
+                <button class="btn btn-secondary pic-ct-preset" data-val="70" style="padding: 3px 8px; font-size: 11px;">70</button>
               </div>
             </div>
           </div>
@@ -462,10 +480,12 @@
             <div class="focus-panel">
               <div class="focus-header-row">
                 <span data-i18n="remote.focus_title">Оптика & Фокус</span>
+                <span id="motor-step-badge" class="diag-badge diag-ok" style="display: none; font-size: 10px;">step: --</span>
                 <select id="focus-profile-select" class="focus-profile-select" data-i18n-title="remote.focus_profile">
-                  <option value="auto" data-i18n="remote.focus_auto">Auto / Standard</option>
+                  <option value="auto" data-i18n="remote.focus_auto">Auto / motor0</option>
+                  <option value="amlogic" data-i18n="remote.focus_amlogic">Amlogic Motor (motor0 / 306-307)</option>
                   <option value="allwinner" data-i18n="remote.focus_allwinner">Allwinner (F1/F2)</option>
-                  <option value="amlogic" data-i18n="remote.focus_amlogic">Amlogic (251/252)</option>
+                  <option value="standard" data-i18n="remote.focus_standard">Standard (Zoom 168/169)</option>
                   <option value="page" data-i18n="remote.focus_page">PageUp / PageDn</option>
                 </select>
               </div>
@@ -483,7 +503,10 @@
                   <span data-i18n="remote.focus_in">Фокус +</span>
                 </button>
               </div>
-              <button class="btn btn-secondary" id="btn-remote-keystone" style="width: 100%; justify-content: center; font-size: 11px; padding: 5px;" data-i18n="remote.btn_keystone">Меню трапеции и фокуса</button>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px;">
+                <button class="btn btn-secondary" id="btn-remote-autokeystone" style="justify-content: center; font-size: 11px; padding: 5px;" data-i18n="remote.btn_autokeystone">Авто-трапеция (G-сенсор)</button>
+                <button class="btn btn-secondary" id="btn-remote-keystone" style="justify-content: center; font-size: 11px; padding: 5px;" data-i18n="remote.btn_keystone">Меню трапеции</button>
+              </div>
             </div>
 
             <div class="text-input-row">
