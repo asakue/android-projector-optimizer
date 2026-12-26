@@ -2,18 +2,18 @@ const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
-const http = require('http');
 const AdbManager = require('../core/adb.cjs');
+const StateStore = require('../core/state-store.cjs');
 const { scanLocalAdbDevices } = require('../core/discovery.cjs');
-const { isValidIp, isValidPort, isPackageProtected, isSafeDownloadUrl } = require('../core/security.cjs');
+const { isValidIp, isValidPackageName, isPackageProtected, isSafeDownloadUrl } = require('../core/security.cjs');
 
 const debloatPresets = require('../data/debloat-presets.json');
 const appsCatalog = require('../data/apps-catalog.json');
 
 const adb = new AdbManager();
+let stateStore = null;
 let mainWindow = null;
 
-// Global process error handlers to prevent silent crashes
 process.on('uncaughtException', (err) => {
   console.error('[Android Projector Optimizer] Uncaught Exception:', err);
 });
@@ -21,12 +21,47 @@ process.on('unhandledRejection', (reason) => {
   console.error('[Android Projector Optimizer] Unhandled Rejection:', reason);
 });
 
+function enrichPackages(rawPackages, serial) {
+  const presetMap = new Map(debloatPresets.map(p => [p.id, p]));
+  const saved = stateStore ? stateStore.getDeviceState(serial) : { disabledByApp: [], restrictedBgByApp: [] };
+  const restrictedSet = new Set(saved.restrictedBgByApp || []);
+  const disabledByAppSet = new Set(saved.disabledByApp || []);
+
+  return rawPackages.map(pkg => {
+    const preset = presetMap.get(pkg.id);
+    const isProt = pkg.isProtected || isPackageProtected(pkg.id);
+    return {
+      id: pkg.id,
+      name: preset ? preset.name : pkg.id,
+      category: preset ? preset.category : (pkg.isThirdParty ? 'user' : 'system'),
+      risk: isProt ? 'protected' : (preset ? preset.risk : (pkg.isThirdParty ? 'safe' : 'system')),
+      description: preset
+        ? preset.description
+        : (pkg.isDynamicProtected
+          ? (pkg.dynamicReason === 'home'
+            ? 'Активный домашний экран (защищен динамически)'
+            : 'Компонент недавних приложений (защищен динамически)')
+          : (isProt
+            ? 'Критически важный системный компонент (защищен от отключения)'
+            : (pkg.isThirdParty ? 'Пользовательское приложение' : 'Системный пакет Android'))),
+      recommended: isProt ? false : (preset ? preset.recommended : false),
+      isThirdParty: pkg.isThirdParty,
+      isDisabled: pkg.isDisabled,
+      isSystem: pkg.isSystem,
+      isProtected: isProt,
+      isDynamicProtected: Boolean(pkg.isDynamicProtected),
+      isBgRestricted: restrictedSet.has(pkg.id),
+      disabledByApp: disabledByAppSet.has(pkg.id)
+    };
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 820,
-    minWidth: 1040,
-    minHeight: 680,
+    width: 1280,
+    height: 840,
+    minWidth: 1060,
+    minHeight: 700,
     backgroundColor: '#090a0d',
     title: 'Android Projector Optimizer',
     webPreferences: {
@@ -57,6 +92,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  stateStore = new StateStore(app.getPath('userData'));
   createWindow();
 
   app.on('activate', () => {
@@ -64,29 +100,55 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  adb.killAllProcesses();
+});
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Resilient download utility with URL validation, redirect limits and temp cleanup
-function downloadFile(url, destPath, onProgress, maxRedirects = 5) {
+// Hardened HTTPS-only download utility with redirect validation and full error cleanup
+function downloadFile(targetUrl, destPath, onProgress, maxRedirects = 5) {
   return new Promise((resolve, reject) => {
-    if (!isSafeDownloadUrl(url)) {
-      return reject(new Error('URL для скачивания не входит в список разрешенных доверенных доменов.'));
+    if (!isSafeDownloadUrl(targetUrl)) {
+      return reject(new Error('URL для скачивания должен использовать HTTPS и входить в список доверенных доменов.'));
     }
-
     if (maxRedirects <= 0) {
       return reject(new Error('Слишком много HTTP-перенаправлений.'));
     }
 
-    let file = fs.createWriteStream(destPath);
-    const client = url.startsWith('https') ? https : http;
+    let settled = false;
+    const file = fs.createWriteStream(destPath);
 
-    const request = client.get(url, (response) => {
+    const cleanupFile = (cb) => {
+      try { file.close(() => { try { fs.unlinkSync(destPath); } catch (_) {} cb(); }); }
+      catch (_) { try { fs.unlinkSync(destPath); } catch (_) {} cb(); }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupFile(() => reject(err));
+    };
+
+    file.on('error', (err) => fail(err));
+
+    const request = https.get(targetUrl, (response) => {
+      response.on('error', (err) => fail(err));
+
       if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        file.close(() => {
-          try { fs.unlinkSync(destPath); } catch (_) {}
-          downloadFile(response.headers.location, destPath, onProgress, maxRedirects - 1)
+        let nextUrl;
+        try {
+          nextUrl = new URL(response.headers.location, targetUrl).toString();
+        } catch (_) {
+          return fail(new Error('Некорректный адрес перенаправления'));
+        }
+        response.resume();
+        if (settled) return;
+        settled = true;
+        cleanupFile(() => {
+          downloadFile(nextUrl, destPath, onProgress, maxRedirects - 1)
             .then(resolve)
             .catch(reject);
         });
@@ -94,11 +156,8 @@ function downloadFile(url, destPath, onProgress, maxRedirects = 5) {
       }
 
       if (response.statusCode !== 200) {
-        file.close(() => {
-          try { fs.unlinkSync(destPath); } catch (_) {}
-          reject(new Error(`Ошибка сервера загрузки: HTTP ${response.statusCode}`));
-        });
-        return;
+        response.resume();
+        return fail(new Error(`Ошибка сервера загрузки: HTTP ${response.statusCode}`));
       }
 
       const totalBytes = parseInt(response.headers['content-length'] || '0', 10);
@@ -115,123 +174,139 @@ function downloadFile(url, destPath, onProgress, maxRedirects = 5) {
       response.pipe(file);
 
       file.on('finish', () => {
+        if (settled) return;
+        settled = true;
         file.close(() => resolve(destPath));
       });
     });
 
-    request.on('error', (err) => {
-      file.close(() => {
-        try { fs.unlinkSync(destPath); } catch (_) {}
-        reject(err);
-      });
-    });
-
+    request.on('error', (err) => fail(err));
     request.setTimeout(45000, () => {
-      request.abort();
-      file.close(() => {
-        try { fs.unlinkSync(destPath); } catch (_) {}
-        reject(new Error('Таймаут соединения при загрузке APK'));
-      });
+      request.destroy(new Error('Таймаут соединения при загрузке APK'));
     });
   });
 }
 
 // IPC Handlers
-ipcMain.handle('adb:get-devices', async () => {
-  return await adb.getDevices();
-});
+ipcMain.handle('adb:get-devices', async () => adb.getDevices());
 
 ipcMain.handle('adb:connect-wifi', async (_, { ip, port }) => {
-  if (!isValidIp(ip)) {
-    return { success: false, message: 'Некорректный формат IPv4-адреса' };
-  }
+  if (!isValidIp(ip)) return { success: false, message: 'Некорректный формат IPv4-адреса' };
   return await adb.connectWifi(ip, port);
 });
 
-ipcMain.handle('adb:disconnect-wifi', async (_, { ip, port }) => {
-  return await adb.disconnectWifi(ip, port);
+ipcMain.handle('adb:disconnect-wifi', async (_, { ip, port }) => adb.disconnectWifi(ip, port));
+ipcMain.handle('adb:enable-tcpip', async (_, { serial, port }) => adb.enableTcpip(serial, port));
+
+ipcMain.handle('adb:get-full-snapshot', async (_, serial) => {
+  const snap = await adb.getFullSnapshot(serial);
+  if (!snap) return null;
+  snap.savedState = stateStore ? stateStore.getDeviceState(serial) : null;
+  return snap;
 });
 
-ipcMain.handle('adb:enable-tcpip', async (_, { serial, port }) => {
-  return await adb.enableTcpip(serial, port);
+ipcMain.handle('adb:get-saved-state', async (_, serial) => {
+  return stateStore ? stateStore.getDeviceState(serial) : null;
 });
 
-ipcMain.handle('adb:get-device-info', async (_, serial) => {
-  return await adb.getDeviceInfo(serial);
-});
-
-ipcMain.handle('adb:get-memory-stats', async (_, serial) => {
-  return await adb.getMemoryStats(serial);
-});
-
-ipcMain.handle('adb:get-storage-stats', async (_, serial) => {
-  return await adb.getStorageStats(serial);
-});
+ipcMain.handle('adb:get-device-info', async (_, serial) => adb.getDeviceInfo(serial));
+ipcMain.handle('adb:get-memory-stats', async (_, serial) => adb.getMemoryStats(serial));
+ipcMain.handle('adb:get-storage-stats', async (_, serial) => adb.getStorageStats(serial));
 
 ipcMain.handle('adb:get-packages', async (_, serial) => {
-  const rawPackages = await adb.getPackages(serial);
-  const presetMap = new Map(debloatPresets.map(p => [p.id, p]));
-
-  return rawPackages.map(pkg => {
-    const preset = presetMap.get(pkg.id);
-    const isProt = isPackageProtected(pkg.id);
-
-    return {
-      id: pkg.id,
-      name: preset ? preset.name : pkg.id,
-      category: preset ? preset.category : (pkg.isThirdParty ? 'user' : 'system'),
-      risk: isProt ? 'protected' : (preset ? preset.risk : (pkg.isThirdParty ? 'safe' : 'system')),
-      description: preset ? preset.description : (isProt ? 'Критически важный системный компонент (защищен от отключения)' : (pkg.isThirdParty ? 'Пользовательское приложение' : 'Системный пакет Android')),
-      recommended: isProt ? false : (preset ? preset.recommended : false),
-      isThirdParty: pkg.isThirdParty,
-      isDisabled: pkg.isDisabled,
-      isSystem: pkg.isSystem,
-      isProtected: isProt
-    };
-  });
+  const raw = await adb.getPackages(serial);
+  return enrichPackages(raw, serial);
 });
 
-ipcMain.handle('adb:set-package-state', async (_, { serial, packageName, enable }) => {
-  if (!enable && isPackageProtected(packageName)) {
+ipcMain.handle('adb:set-package-state', async (_, { serial, packageName, enable, dynamicProtected }) => {
+  if (!isValidPackageName(packageName)) {
+    return { success: false, error: `Некорректное имя пакета: "${packageName}"` };
+  }
+  if (!enable && isPackageProtected(packageName, dynamicProtected)) {
     return {
       success: false,
       error: `Пакет "${packageName}" защищен системой от отключения во избежание сбоев проектора.`
     };
   }
-  return await adb.setPackageState(serial, packageName, enable);
+  const res = await adb.setPackageState(serial, packageName, enable, dynamicProtected);
+  if (res.success && stateStore) {
+    if (enable) stateStore.removeDisabledPackage(serial, packageName);
+    else stateStore.recordDisabledPackage(serial, packageName);
+  }
+  return res;
+});
+
+ipcMain.handle('adb:set-bg-restriction', async (_, { serial, packageName, restrict }) => {
+  const res = await adb.setBackgroundRestriction(serial, packageName, restrict);
+  if (res.success && stateStore) {
+    stateStore.recordBgRestriction(serial, packageName, restrict);
+  }
+  return res;
+});
+
+ipcMain.handle('adb:batch-restrict-bg', async (_, { serial, packageNames }) => {
+  const res = await adb.batchRestrictBackground(serial, packageNames);
+  if (res.success && stateStore) {
+    for (const pkg of packageNames) stateStore.recordBgRestriction(serial, pkg, true);
+  }
+  return res;
 });
 
 ipcMain.handle('adb:set-animation-scale', async (_, { serial, scale }) => {
-  return await adb.setAnimationScale(serial, scale);
+  const res = await adb.setAnimationScale(serial, scale);
+  if (res.success && stateStore) {
+    const saved = stateStore.saveTweaks(serial, { animationScale: res.scale });
+    await adb.syncBootPersistScript(serial, saved).catch(() => {});
+  }
+  return res;
 });
 
-ipcMain.handle('adb:compile-speed', async (_, { serial, packageName }) => {
-  return await adb.compilePackageSpeed(serial, packageName);
+ipcMain.handle('adb:set-picture-settings', async (_, { serial, brightness, sharpness, enhanceMode }) => {
+  const res = await adb.setPictureSettings(serial, { brightness, sharpness, enhanceMode });
+  if (res.success && stateStore) {
+    const partial = {};
+    if (brightness !== undefined && brightness !== null) partial.brightnessPercent = Number(brightness);
+    if (sharpness !== undefined && sharpness !== null) partial.sharpness = Number(sharpness);
+    if (enhanceMode !== undefined && enhanceMode !== null) partial.enhanceMode = Number(enhanceMode);
+    const saved = stateStore.saveTweaks(serial, partial);
+    const bootRes = await adb.syncBootPersistScript(serial, saved).catch(() => null);
+    res.persistMethod = bootRes ? bootRes.method : 'android_settings_only';
+  }
+  return res;
 });
 
-ipcMain.handle('adb:clean-cache', async (_, serial) => {
-  return await adb.cleanCacheAndLogs(serial);
+ipcMain.handle('adb:disable-awlog', async (_, serial) => {
+  const res = await adb.disableAllwinnerLogging(serial);
+  if (res.success && stateStore) {
+    const saved = stateStore.saveTweaks(serial, { awlogDisabled: true });
+    await adb.syncBootPersistScript(serial, saved).catch(() => {});
+  }
+  return res;
 });
 
-ipcMain.handle('adb:capture-screen', async (_, serial) => {
-  return await adb.captureScreen(serial);
+ipcMain.handle('adb:configure-ntp', async (_, { serial, ntpServer, timezone }) => {
+  const res = await adb.configureNtp(serial, { ntpServer, timezone });
+  if (res.success && stateStore) {
+    const saved = stateStore.saveTweaks(serial, { ntpServer: res.ntpServer });
+    await adb.syncBootPersistScript(serial, saved).catch(() => {});
+  }
+  return res;
 });
 
-ipcMain.handle('adb:send-key', async (_, { serial, keyCode }) => {
-  return await adb.sendKey(serial, keyCode);
+ipcMain.handle('adb:compile-speed', async (_, { serial, packageName, mode }) => {
+  return await adb.compilePackage(serial, packageName, mode || 'speed-profile');
 });
 
-ipcMain.handle('adb:send-text', async (_, { serial, text }) => {
-  return await adb.sendText(serial, text);
-});
+ipcMain.handle('adb:clean-cache', async (_, serial) => adb.cleanCacheAndLogs(serial));
+ipcMain.handle('adb:capture-screen', async (_, serial) => adb.captureScreen(serial));
+ipcMain.handle('adb:send-key', async (_, { serial, keyCode }) => adb.sendKey(serial, keyCode));
+ipcMain.handle('adb:send-text', async (_, { serial, text }) => adb.sendText(serial, text));
+ipcMain.handle('adb:trigger-autofocus', async (_, { serial, profile }) => adb.triggerAutoFocus(serial, profile));
+ipcMain.handle('adb:adjust-focus', async (_, { serial, direction, profile }) => adb.adjustFocus(serial, direction, profile));
+ipcMain.handle('adb:open-keystone', async (_, serial) => adb.openKeystoneSettings(serial));
+ipcMain.handle('adb:reboot', async (_, serial) => adb.rebootDevice(serial));
 
-ipcMain.handle('adb:reboot', async (_, serial) => {
-  return await adb.rebootDevice(serial);
-});
-
-ipcMain.handle('apps:get-catalog', async () => {
-  return appsCatalog;
-});
+ipcMain.handle('apps:get-catalog', async () => appsCatalog);
 
 ipcMain.handle('apps:install-app', async (event, { serial, appId }) => {
   const appItem = appsCatalog.find(a => a.id === appId);
@@ -242,21 +317,22 @@ ipcMain.handle('apps:install-app', async (event, { serial, appId }) => {
 
   try {
     event.sender.send('apps:install-progress', { appId, status: 'downloading', percent: 0 });
-    
     await downloadFile(appItem.downloadUrl, destPath, (percent) => {
-      event.sender.send('apps:install-progress', { appId, status: 'downloading', percent });
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('apps:install-progress', { appId, status: 'downloading', percent });
+      }
     });
 
-    event.sender.send('apps:install-progress', { appId, status: 'installing', percent: 100 });
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('apps:install-progress', { appId, status: 'installing', percent: 100 });
+    }
     const res = await adb.installApk(serial, destPath);
 
-    // Optionally compile installed app with speed mode
     if (res.success && appItem.packageName) {
-      adb.compilePackageSpeed(serial, appItem.packageName).catch(() => {});
+      await adb.compilePackage(serial, appItem.packageName, 'speed-profile').catch(() => {});
     }
 
     try { fs.unlinkSync(destPath); } catch (_) {}
-
     return res;
   } catch (err) {
     try { fs.unlinkSync(destPath); } catch (_) {}
@@ -264,52 +340,104 @@ ipcMain.handle('apps:install-app', async (event, { serial, appId }) => {
   }
 });
 
-ipcMain.handle('adb:batch-optimize', async (event, { serial, options = {} }) => {
+ipcMain.handle('adb:batch-optimize', async (_, { serial, options = {} }) => {
   const steps = [];
-  const beforeMem = await adb.getMemoryStats(serial);
+  const beforeSnap = await adb.getFullSnapshot(serial);
+  const beforeMem = beforeSnap ? beforeSnap.memory : await adb.getMemoryStats(serial);
+  const dynamicProtected = beforeSnap ? new Set(beforeSnap.dynamicProtected || []) : null;
+  const tweaksToSave = {};
 
   // 1. Animation scaling
   if (options.animations !== false) {
-    await adb.setAnimationScale(serial, options.animationScale || 0.5);
-    steps.push('Масштаб системных анимаций ускорен до 0.5x');
+    const scale = options.animationScale !== undefined ? Number(options.animationScale) : 0.5;
+    const animRes = await adb.setAnimationScale(serial, scale);
+    if (animRes.success) {
+      tweaksToSave.animationScale = scale;
+      steps.push(`Масштаб системных анимаций ускорен до ${scale}x${animRes.verified ? ' (подтверждено)' : ''}`);
+    }
   }
 
-  // 2. Cache & Log cleanup
+  // 2. Cache, logs & Allwinner awlogd/kmsgd cleanup
   if (options.cleanLogs !== false) {
+    const awRes = await adb.disableAllwinnerLogging(serial);
+    if (awRes.success) tweaksToSave.awlogDisabled = true;
     await adb.cleanCacheAndLogs(serial);
-    steps.push('Кэши приложений и мусорные логи очищены');
+    steps.push('Кэши приложений очищены, постоянное логирование (awlogd/kmsgd) отключено');
   }
 
-  // 3. Debloat recommended safe packages (with Protected Filter)
+  // Single package scan for both debloat, background limits & ART compile
+  const needPackages = options.debloat !== false || options.compileSpeed !== false || options.restrictBackground !== false;
+  const packages = needPackages ? await adb.getPackages(serial) : [];
+
+  // 3. Debloat recommended safe packages (respecting dynamic HOME/Recents protection)
   if (options.debloat !== false) {
-    const packages = await adb.getPackages(serial);
     const presetMap = new Map(debloatPresets.filter(p => p.recommended).map(p => [p.id, p]));
     let disabledCount = 0;
 
     for (const pkg of packages) {
-      // Must NOT be protected
-      if (!isPackageProtected(pkg.id) && presetMap.has(pkg.id) && !pkg.isDisabled) {
-        await adb.setPackageState(serial, pkg.id, false);
-        disabledCount++;
+      if (!pkg.isProtected && !isPackageProtected(pkg.id, dynamicProtected) && presetMap.has(pkg.id) && !pkg.isDisabled) {
+        const res = await adb.setPackageState(serial, pkg.id, false, dynamicProtected);
+        if (res.success) {
+          if (stateStore) stateStore.recordDisabledPackage(serial, pkg.id);
+          disabledCount++;
+        }
       }
     }
     steps.push(`Безопасно отключено ${disabledCount} рекламных и фоновых пакетов`);
   }
 
-  // 4. Dexopt speed compilation for popular media apps
-  if (options.compileSpeed !== false) {
-    const packages = await adb.getPackages(serial);
-    const criticalApps = ['ru.kinopoisk.tv', 'com.phlox.tvwebbrowser', 'com.teamsmart.videomanager.tv', 'me.efesser.flauncher'];
-    let compiledCount = 0;
-    for (const ca of criticalApps) {
-      if (packages.some(p => p.id === ca && !p.isDisabled)) {
-        await adb.compilePackageSpeed(serial, ca);
-        compiledCount++;
+  // 4. Restrict background activity (appops) for installed 3rd-party apps (excluding launchers/keyboards)
+  if (options.restrictBackground !== false) {
+    const bgTargets = packages
+      .filter(p => p.isThirdParty && !p.isDisabled && !p.isProtected && !isPackageProtected(p.id, dynamicProtected))
+      .map(p => p.id);
+    if (bgTargets.length > 0) {
+      const bgRes = await adb.batchRestrictBackground(serial, bgTargets);
+      if (stateStore) {
+        for (const pkg of bgTargets) stateStore.recordBgRestriction(serial, pkg, true);
       }
+      steps.push(`Ограничена фоновая работа (appops) для ${bgRes.count} сторонних приложений`);
+    }
+  }
+
+  // 5. NTP time fix
+  if (options.fixNtp !== false) {
+    const ntpRes = await adb.configureNtp(serial, { ntpServer: 'ntp.msk-ix.ru' });
+    if (ntpRes.success) {
+      tweaksToSave.ntpServer = ntpRes.ntpServer;
+      steps.push('Настроена автосинхронизация времени (ntp.msk-ix.ru)');
+    }
+  }
+
+  // 6. ART speed-profile compilation for active HOME launcher + top installed user apps
+  if (options.compileSpeed !== false) {
+    const targets = new Set();
+    if (beforeSnap && beforeSnap.homePackage) targets.add(beforeSnap.homePackage);
+    for (const p of packages) {
+      if (p.isThirdParty && !p.isDisabled) targets.add(p.id);
+      if (targets.size >= 8) break;
+    }
+    let compiledCount = 0;
+    for (const pkgId of targets) {
+      const cRes = await adb.compilePackage(serial, pkgId, 'speed-profile');
+      if (cRes.success) compiledCount++;
     }
     if (compiledCount > 0) {
-      steps.push(`Скомпилировано с нативным ускорением ${compiledCount} медиа-приложений`);
+      steps.push(`Выполнена ART-компиляция (speed-profile) для ${compiledCount} приложений`);
     }
+  }
+
+  // 7. Persistence: save tweaks, install Magisk/init.d boot script if available, and flush eMMC
+  tweaksToSave.ioScheduler = 'noop';
+  const saved = stateStore ? stateStore.saveTweaks(serial, tweaksToSave) : tweaksToSave;
+  const persistRes = await adb.syncBootPersistScript(serial, saved);
+  await adb.flushStorage(serial);
+  if (persistRes.method === 'magisk') {
+    steps.push('Создан автозагрузочный скрипт Magisk (настройки сохраняются после перезагрузки)');
+  } else if (persistRes.method === 'initd') {
+    steps.push('Создан автозагрузочный скрипт init.d (настройки сохраняются после перезагрузки)');
+  } else {
+    steps.push('Выполнен sync — системные настройки записаны на флеш-память');
   }
 
   const afterMem = await adb.getMemoryStats(serial);
@@ -320,27 +448,51 @@ ipcMain.handle('adb:batch-optimize', async (event, { serial, options = {} }) => 
     steps,
     memFreedMB: memFreed,
     beforeMem,
-    afterMem
+    afterMem,
+    persistenceVerified: persistRes.verified,
+    persistMethod: persistRes.method
   };
 });
 
-ipcMain.handle('adb:batch-restore', async (_, serial) => {
-  const packages = await adb.getPackages(serial);
+// Safe restore: by default restores ONLY packages disabled by this app
+ipcMain.handle('adb:batch-restore', async (_, arg) => {
+  const serial = typeof arg === 'object' && arg !== null ? arg.serial : arg;
+  const restoreAll = typeof arg === 'object' && arg !== null ? Boolean(arg.restoreAll) : false;
+
+  const saved = stateStore ? stateStore.getDeviceState(serial) : { disabledByApp: [], restrictedBgByApp: [] };
   let restoredCount = 0;
 
-  for (const pkg of packages) {
-    if (pkg.isDisabled) {
-      await adb.setPackageState(serial, pkg.id, true);
-      restoredCount++;
+  if (restoreAll) {
+    const packages = await adb.getPackages(serial);
+    for (const pkg of packages) {
+      if (pkg.isDisabled) {
+        const res = await adb.setPackageState(serial, pkg.id, true);
+        if (res.success) restoredCount++;
+      }
+    }
+  } else {
+    for (const pkgId of saved.disabledByApp) {
+      const res = await adb.setPackageState(serial, pkgId, true);
+      if (res.success) restoredCount++;
     }
   }
 
+  for (const pkgId of saved.restrictedBgByApp) {
+    await adb.setBackgroundRestriction(serial, pkgId, false).catch(() => {});
+  }
+
   await adb.setAnimationScale(serial, 1.0);
+  await adb.removeBootPersistScript(serial);
+  await adb.flushStorage(serial);
+  if (stateStore) stateStore.clearDeviceState(serial);
 
   return {
     success: true,
     restoredCount,
-    message: `Восстановлено ${restoredCount} приложений и возвращен стандартный масштаб анимаций (1.0x).`
+    mode: restoreAll ? 'all' : 'tracked',
+    message: restoreAll
+      ? `Восстановлены все отключенные пакеты (${restoredCount}), сброшены ограничения фона и анимации (1.0x).`
+      : `Восстановлено ${restoredCount} пакетов, отключенных этой программой, сброшены ограничения фона и анимации (1.0x).`
   };
 });
 
@@ -350,60 +502,39 @@ ipcMain.handle('shell:open-external', async (_, url) => {
   }
 });
 
-// Network Auto-Discovery (Port 5555 Scan)
-ipcMain.handle('adb:scan-network', async (event) => {
+ipcMain.handle('adb:scan-network', async () => {
   return await scanLocalAdbDevices((percent, currentIp, found) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send('adb:scan-progress', { percent, currentIp, found });
   });
 });
 
-// Screen Density (DPI)
-ipcMain.handle('adb:get-density', async (_, serial) => {
-  return await adb.getDisplayDensity(serial);
-});
+ipcMain.handle('adb:get-density', async (_, serial) => adb.getDisplayDensity(serial));
 
-ipcMain.handle('adb:set-density', async (_, { serial, density }) => {
-  return await adb.setDisplayDensity(serial, density);
-});
+ipcMain.handle('adb:set-density', async (_, { serial, density }) => adb.setDisplayDensity(serial, density));
 
-// Quick Hardware & System Settings Intents
-ipcMain.handle('adb:open-bluetooth', async (_, serial) => {
-  return await adb.openBluetoothSettings(serial);
-});
+ipcMain.handle('adb:open-bluetooth', async (_, serial) => adb.openBluetoothSettings(serial));
+ipcMain.handle('adb:open-sound', async (_, serial) => adb.openSoundSettings(serial));
+ipcMain.handle('adb:open-display', async (_, serial) => adb.openDisplaySettings(serial));
 
-ipcMain.handle('adb:open-sound', async (_, serial) => {
-  return await adb.openSoundSettings(serial);
-});
-
-ipcMain.handle('adb:open-display', async (_, serial) => {
-  return await adb.openDisplaySettings(serial);
-});
-
-// APK Backup & Export
 ipcMain.handle('dialog:select-directory', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Выберите папку для сохранения APK бэкапов',
     properties: ['openDirectory', 'createDirectory']
   });
-  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
-    return null;
-  }
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) return null;
   return result.filePaths[0];
 });
 
-ipcMain.handle('adb:export-apk', async (_, { serial, packageName, destDir }) => {
-  return await adb.exportApk(serial, packageName, destDir);
-});
+ipcMain.handle('adb:export-apk', async (_, { serial, packageName, destDir }) => adb.exportApk(serial, packageName, destDir));
 
-ipcMain.handle('adb:batch-export-apks', async (event, { serial, packageNames, destDir }) => {
+ipcMain.handle('adb:batch-export-apks', async (_, { serial, packageNames, destDir }) => {
   return await adb.batchExportApks(serial, packageNames, destDir, (progress) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send('adb:export-progress', progress);
   });
 });
 
-// Save Optimization Report to File
 ipcMain.handle('dialog:save-report', async (_, { content, defaultName }) => {
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Сохранить отчет об оптимизации',
@@ -414,9 +545,7 @@ ipcMain.handle('dialog:save-report', async (_, { content, defaultName }) => {
     ]
   });
 
-  if (result.canceled || !result.filePath) {
-    return { success: false, canceled: true };
-  }
+  if (result.canceled || !result.filePath) return { success: false, canceled: true };
 
   try {
     fs.writeFileSync(result.filePath, content, 'utf8');
@@ -425,4 +554,3 @@ ipcMain.handle('dialog:save-report', async (_, { content, defaultName }) => {
     return { success: false, error: err.message };
   }
 });
-

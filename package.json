@@ -1,11 +1,12 @@
 {
   "name": "android-projector-optimizer",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Android Projector Optimizer - Next-Gen Android Projector Debloater & Optimizer",
   "main": "src/main/main.cjs",
   "scripts": {
     "start": "electron src/main/main.cjs",
     "dev": "electron src/main/main.cjs",
+    "test": "node --test tests/*.test.cjs",
     "build:portable": "electron-builder --win portable"
   },
   "build": {
@@ -47,8 +48,6 @@
   "license": "MIT",
   "devDependencies": {
     "electron": "^33.2.1",
-    "electron-builder": "^25.1.8",
-    "typescript": "^5.6.3",
-    "vite": "^6.0.1"
+    "electron-builder": "^25.1.8"
   }
 }

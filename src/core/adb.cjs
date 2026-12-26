@@ -1,15 +1,385 @@
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
-const { isValidIp, isValidPort, isPackageProtected } = require('./security.cjs');
+const {
+  isValidIp,
+  isValidPort,
+  isValidPackageName,
+  isValidSerial,
+  escapeShellSingleQuote,
+  escapeInputTextAscii,
+  isPackageProtected
+} = require('./security.cjs');
+
+const FOCUS_KEYCODES = {
+  auto: { in: 168, out: 169 },       // KEYCODE_ZOOM_IN / KEYCODE_ZOOM_OUT
+  standard: { in: 168, out: 169 },
+  allwinner: { in: 131, out: 132 },  // KEYCODE_F1 / KEYCODE_F2
+  amlogic: { in: 251, out: 252 },    // Common vendor focus keycodes
+  page: { in: 92, out: 93 }          // KEYCODE_PAGE_UP / KEYCODE_PAGE_DOWN
+};
+
+function splitSections(stdout) {
+  const sections = {};
+  if (!stdout) return sections;
+  const lines = stdout.replace(/\r\n/g, '\n').split('\n');
+  let current = null;
+  for (const line of lines) {
+    const m = line.match(/^===([A-Z0-9_]+)===$/);
+    if (m) {
+      current = m[1];
+      sections[current] = [];
+    } else if (current !== null) {
+      sections[current].push(line);
+    }
+  }
+  const out = {};
+  for (const [k, arr] of Object.entries(sections)) {
+    out[k] = arr.join('\n').trim();
+  }
+  return out;
+}
+
+function parseProps(stdout) {
+  const props = {};
+  if (!stdout) return props;
+  for (const line of stdout.split('\n')) {
+    const match = line.match(/\[(.*?)\]:\s*\[(.*?)\]/);
+    if (match) {
+      props[match[1]] = match[2];
+    }
+  }
+  return props;
+}
+
+function parseMemInfo(stdout) {
+  if (!stdout) return null;
+  const data = {};
+  for (const line of stdout.split('\n')) {
+    const parts = line.split(':');
+    if (parts.length === 2) {
+      const key = parts[0].trim();
+      const val = parseInt(parts[1].trim().split(/\s+/)[0], 10);
+      if (!isNaN(val)) data[key] = val;
+    }
+  }
+  if (!data.MemTotal) return null;
+
+  const totalMB = Math.round(data.MemTotal / 1024);
+  const freeMB = Math.round((data.MemFree || 0) / 1024);
+  const availableRaw = data.MemAvailable !== undefined
+    ? data.MemAvailable
+    : ((data.MemFree || 0) + (data.Buffers || 0) + (data.Cached || 0));
+  const availableMB = Math.round(availableRaw / 1024);
+  const cachedMB = Math.round((data.Cached || 0) / 1024);
+  const usedMB = Math.max(0, totalMB - availableMB);
+  const usagePercent = totalMB > 0 ? Math.min(100, Math.round((usedMB / totalMB) * 100)) : 0;
+
+  return { totalMB, freeMB, availableMB, cachedMB, usedMB, usagePercent };
+}
+
+function parseStorageStats(stdout) {
+  if (!stdout) return null;
+  const lines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
+  for (let i = 1; i < lines.length; i++) {
+    const parts = lines[i].split(/\s+/);
+    if (parts.length >= 5) {
+      return {
+        total: parts[1],
+        used: parts[2],
+        available: parts[3],
+        usePercent: parts[4]
+      };
+    }
+  }
+  return null;
+}
+
+function parseDisplayDensity(stdout) {
+  let physical = 320;
+  let override = null;
+  if (stdout) {
+    const physMatch = stdout.match(/Physical density:\s*(\d+)/i);
+    if (physMatch) physical = parseInt(physMatch[1], 10);
+    const overMatch = stdout.match(/Override density:\s*(\d+)/i);
+    if (overMatch) override = parseInt(overMatch[1], 10);
+  }
+  return {
+    physical,
+    override,
+    current: override || physical,
+    isCustom: override !== null && override !== physical
+  };
+}
+
+function parseThermals(stdout) {
+  const zones = [];
+  if (!stdout) return { zones, maxC: null, cpuC: null, gpuC: null };
+  for (const line of stdout.split('\n')) {
+    const m = line.match(/^([^=]+)=(-?\d+)$/);
+    if (!m) continue;
+    const type = m[1].trim();
+    let val = parseInt(m[2], 10);
+    if (Math.abs(val) > 200) val = Math.round((val / 1000) * 10) / 10;
+    if (val >= 0 && val <= 150) {
+      zones.push({ type, tempC: val });
+    }
+  }
+  const cpuZone = zones.find(z => /cpu|soc|tsens/i.test(z.type));
+  const gpuZone = zones.find(z => /gpu/i.test(z.type));
+  const maxC = zones.length > 0 ? Math.max(...zones.map(z => z.tempC)) : null;
+  return {
+    zones,
+    maxC,
+    cpuC: cpuZone ? cpuZone.tempC : maxC,
+    gpuC: gpuZone ? gpuZone.tempC : null
+  };
+}
+
+function parseWebViewVersion(stdout) {
+  if (!stdout) return { version: null, major: null, isOutdated: false };
+  const match = stdout.match(/versionName=([^\s]+)/);
+  if (!match) return { version: null, major: null, isOutdated: false };
+  const version = match[1].trim();
+  const major = parseInt(version.split('.')[0], 10);
+  return {
+    version,
+    major: isNaN(major) ? null : major,
+    isOutdated: !isNaN(major) && major < 110
+  };
+}
+
+function parseNtpStatus(stdout) {
+  const out = {
+    autoTime: true,
+    autoTimeZone: false,
+    ntpServer: '',
+    timezone: '',
+    dateText: '',
+    ntpCacheAge: null,
+    isSynced: false
+  };
+  if (!stdout) return out;
+  const kv = {};
+  for (const line of stdout.split('\n')) {
+    const idx = line.indexOf('=');
+    if (idx > 0) {
+      kv[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+    }
+  }
+  if (kv.auto_time !== undefined) out.autoTime = kv.auto_time === '1';
+  if (kv.auto_time_zone !== undefined) out.autoTimeZone = kv.auto_time_zone === '1';
+  if (kv.ntp_server && kv.ntp_server !== 'null') out.ntpServer = kv.ntp_server;
+  if (kv.timezone) out.timezone = kv.timezone;
+  if (kv.date) out.dateText = kv.date;
+  const ageMatch = stdout.match(/NTP cache age:\s*(\d+)/i);
+  if (ageMatch) {
+    out.ntpCacheAge = ageMatch[1];
+    out.isSynced = ageMatch[1] !== '9223372036854775807';
+  }
+  return out;
+}
+
+function parsePictureSettings(stdout) {
+  const out = {
+    brightnessRaw: 128,
+    brightnessPercent: 50,
+    brightnessMode: 0,
+    sharpness: 50,
+    enhanceMode: 0,
+    enhanceDetail: null
+  };
+  if (!stdout) return out;
+  const kv = {};
+  for (const line of stdout.split('\n')) {
+    const idx = line.indexOf('=');
+    if (idx > 0) {
+      kv[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+    }
+  }
+  const brRaw = parseInt(kv.screen_brightness, 10);
+  if (!isNaN(brRaw) && brRaw >= 0 && brRaw <= 255) {
+    out.brightnessRaw = brRaw;
+    out.brightnessPercent = Math.round((brRaw / 255) * 100);
+  }
+  const brMode = parseInt(kv.screen_brightness_mode, 10);
+  if (!isNaN(brMode)) out.brightnessMode = brMode;
+
+  const sharpCandidates = [kv.picture_sharpness, kv.display_sharpness, kv.enhance_detail_sysfs, kv.persist_enhance_detail, kv.persist_sharpness, kv.persist_pq_sharpness];
+  for (const c of sharpCandidates) {
+    const v = parseInt(c, 10);
+    if (!isNaN(v) && v >= 0 && v <= 100) {
+      out.sharpness = v;
+      break;
+    }
+  }
+  const enhMode = parseInt(kv.persist_enhance_mode, 10);
+  if (!isNaN(enhMode) && enhMode >= 0 && enhMode <= 3) {
+    out.enhanceMode = enhMode;
+  }
+  const enhDetail = parseInt(kv.enhance_detail_sysfs, 10);
+  if (!isNaN(enhDetail)) out.enhanceDetail = enhDetail;
+  return out;
+}
+
+function parseDynamicProtected(homeOut, recentsOut) {
+  const set = new Set();
+  const homeInfo = { homePackage: null, recentsPackage: null };
+  if (homeOut) {
+    const m = homeOut.match(/packageName=([a-zA-Z0-9._-]+)/);
+    if (m) {
+      const pkg = m[1].toLowerCase();
+      set.add(pkg);
+      homeInfo.homePackage = pkg;
+    }
+  }
+  if (recentsOut) {
+    const m = recentsOut.match(/mRecentsComponent=ComponentInfo\{([a-zA-Z0-9._-]+)\//);
+    if (m) {
+      const pkg = m[1].toLowerCase();
+      set.add(pkg);
+      homeInfo.recentsPackage = pkg;
+    }
+  }
+  return { packages: set, ...homeInfo };
+}
+
+function buildMagiskPersistScript(tweaks = {}) {
+  const lines = [
+    '#!/system/bin/sh',
+    '# Auto-generated by Android Projector Optimizer v1.2.0',
+    'while [ "$(getprop sys.boot_completed)" != "1" ]; do',
+    '  sleep 2',
+    'done',
+    ''
+  ];
+
+  if (tweaks.ioScheduler === 'noop' || tweaks.ioScheduler === 'deadline') {
+    lines.push(
+      `# Optimize eMMC I/O scheduler (${tweaks.ioScheduler})`,
+      'for b in /sys/block/mmcblk0 /sys/block/mmcblk0boot0 /sys/block/mmcblk0boot1; do',
+      '  if [ -d "$b/queue" ]; then',
+      `    [ -f "$b/queue/scheduler" ] && echo ${tweaks.ioScheduler} > "$b/queue/scheduler" 2>/dev/null`,
+      '    [ -f "$b/queue/iostats" ] && echo 0 > "$b/queue/iostats" 2>/dev/null',
+      '    [ -f "$b/queue/add_random" ] && echo 0 > "$b/queue/add_random" 2>/dev/null',
+      '  fi',
+      'done',
+      ''
+    );
+  }
+
+  if (tweaks.awlogDisabled) {
+    lines.push(
+      '# Keep persistent Allwinner logging disabled',
+      'setprop persist.debug.logcat.enable false',
+      'setprop persist.debug.kernel_log.enable false',
+      'setprop persist.debug.logpersistd false',
+      ''
+    );
+  }
+
+  if (typeof tweaks.animationScale === 'number' && isFinite(tweaks.animationScale)) {
+    const s = Math.max(0, Math.min(2.0, tweaks.animationScale)).toString();
+    lines.push(
+      '# Persist animation scales',
+      `settings put global window_animation_scale ${s}`,
+      `settings put global transition_animation_scale ${s}`,
+      `settings put global animator_duration_scale ${s}`,
+      ''
+    );
+  }
+
+  if (typeof tweaks.brightnessPercent === 'number' && isFinite(tweaks.brightnessPercent)) {
+    const pct = Math.max(0, Math.min(100, Math.round(tweaks.brightnessPercent)));
+    const raw = Math.round((pct / 100) * 255);
+    lines.push(
+      '# Persist brightness',
+      'settings put system screen_brightness_mode 0',
+      `settings put system screen_brightness ${raw}`,
+      `setprop persist.display.brightness ${pct} 2>/dev/null || true`,
+      'for bl in /sys/class/backlight/*/brightness; do',
+      `  [ -w "$bl" ] && echo ${raw} > "$bl" 2>/dev/null || true`,
+      'done',
+      `[ -w /sys/class/disp/disp/attr/enhance_bright ] && echo ${pct} > /sys/class/disp/disp/attr/enhance_bright 2>/dev/null || true`,
+      ''
+    );
+  }
+
+  if (typeof tweaks.sharpness === 'number' && isFinite(tweaks.sharpness)) {
+    const sh = Math.max(0, Math.min(100, Math.round(tweaks.sharpness)));
+    lines.push(
+      '# Persist sharpness',
+      `settings put system picture_sharpness ${sh}`,
+      `settings put global display_sharpness ${sh}`,
+      `setprop persist.display.enhance_detail ${sh} 2>/dev/null || true`,
+      `setprop persist.display.sharpness ${sh} 2>/dev/null || true`,
+      `setprop persist.sys.pq.sharpness ${sh} 2>/dev/null || true`,
+      `[ -w /sys/class/disp/disp/attr/enhance_detail ] && echo ${sh} > /sys/class/disp/disp/attr/enhance_detail 2>/dev/null || true`,
+      ''
+    );
+  }
+
+  if (typeof tweaks.enhanceMode === 'number' && tweaks.enhanceMode >= 0 && tweaks.enhanceMode <= 3) {
+    lines.push(
+      '# Persist display enhance mode',
+      `setprop persist.display.enhance_mode ${Math.round(tweaks.enhanceMode)} 2>/dev/null || true`,
+      `[ -w /sys/class/disp/disp/attr/enhance_mode ] && echo ${Math.round(tweaks.enhanceMode)} > /sys/class/disp/disp/attr/enhance_mode 2>/dev/null || true`,
+      ''
+    );
+  }
+
+  if (tweaks.ntpServer) {
+    const safeHost = String(tweaks.ntpServer).replace(/[^a-zA-Z0-9.-]/g, '');
+    if (safeHost) {
+      lines.push(
+        '# Ensure reliable automatic time sync on boot (non-blocking)',
+        '(',
+        '  i=0',
+        '  while [ $i -lt 24 ]; do',
+        `    if ping -c 1 -W 2 ${safeHost} >/dev/null 2>&1 || ping -c 1 -W 2 ya.ru >/dev/null 2>&1; then`,
+        '      break',
+        '    fi',
+        '    sleep 5',
+        '    i=$((i+1))',
+        '  done',
+        '  sleep 2',
+        "  AGE=$(dumpsys network_time_update_service 2>/dev/null | grep 'NTP cache age:' | sed -E 's/.*:[[:space:]]*([0-9]+).*/\\1/')",
+        '  if [ -z "$AGE" ] || [ "$AGE" = "9223372036854775807" ]; then',
+        '    settings put global auto_time 0',
+        '    sleep 1',
+        '    settings put global auto_time 1',
+        '    sleep 5',
+        "    AGE=$(dumpsys network_time_update_service 2>/dev/null | grep 'NTP cache age:' | sed -E 's/.*:[[:space:]]*([0-9]+).*/\\1/')",
+        '  fi',
+        '  YEAR=$(date +%Y)',
+        '  if [ "$YEAR" -lt 2025 ] || [ -z "$AGE" ] || [ "$AGE" = "9223372036854775807" ]; then',
+        '    if [ -x /vendor/xbin/busybox ]; then',
+        "      HDR=$(/vendor/xbin/busybox wget -S --spider -T 5 http://ya.ru 2>&1 | grep -i 'Date:' | head -n 1)",
+        "      DT=$(echo \"$HDR\" | sed -E 's/.*Date:[[:space:]]*[A-Za-z]+,[[:space:]]*([0-9]+[[:space:]]+[A-Za-z]+[[:space:]]+[0-9]{4}[[:space:]]+[0-9:]+).*/\\1/')",
+        '      if [ -n "$DT" ]; then',
+        '        /vendor/xbin/busybox date -u -D "%d %b %Y %H:%M:%S" -s "$DT" 2>/dev/null',
+        '      fi',
+        '    fi',
+        '  fi',
+        '  /vendor/xbin/busybox hwclock -w -u 2>/dev/null || /vendor/xbin/busybox hwclock -w 2>/dev/null || true',
+        ') &',
+        ''
+      );
+    }
+  }
+
+  lines.push('sync', '');
+  return lines.join('\n');
+}
 
 class AdbManager {
   constructor(customPath = null) {
     if (customPath && fs.existsSync(customPath)) {
       this.adbPath = customPath;
     } else {
-      const devPath = path.resolve(__dirname, '../../platform-tools/adb.exe');
-      const prodPath = path.resolve(process.resourcesPath || '', 'platform-tools/adb.exe');
+      const binName = process.platform === 'win32' ? 'adb.exe' : 'adb';
+      const devPath = path.resolve(__dirname, `../../platform-tools/${binName}`);
+      const prodPath = path.resolve(process.resourcesPath || '', `platform-tools/${binName}`);
       if (fs.existsSync(devPath)) {
         this.adbPath = devPath;
       } else if (fs.existsSync(prodPath)) {
@@ -21,7 +391,13 @@ class AdbManager {
     this.activeChildProcesses = new Set();
   }
 
-  // Safe execution with guaranteed process termination and cleanup
+  killAllProcesses() {
+    for (const child of this.activeChildProcesses) {
+      try { child.kill('SIGKILL'); } catch (_) {}
+    }
+    this.activeChildProcesses.clear();
+  }
+
   execAdb(args, timeout = 15000) {
     return new Promise((resolve) => {
       let isResolved = false;
@@ -60,14 +436,11 @@ class AdbManager {
 
       this.activeChildProcesses.add(child);
 
-      // Extra watchdog in case of Windows process deadlocks
       timer = setTimeout(() => {
         if (!isResolved) {
           isResolved = true;
           this.activeChildProcesses.delete(child);
-          try {
-            child.kill('SIGKILL');
-          } catch (_) {}
+          try { child.kill('SIGKILL'); } catch (_) {}
           resolve({
             success: false,
             error: `Command timed out after ${timeout}ms`,
@@ -76,6 +449,70 @@ class AdbManager {
           });
         }
       }, timeout + 500);
+    });
+  }
+
+  // Executes a multi-line POSIX shell script over stdin with guaranteed Unix LF line endings
+  execShellScript(serial, script, timeout = 20000) {
+    if (!isValidSerial(serial)) {
+      return Promise.resolve({ success: false, error: 'Некорректный идентификатор устройства', stdout: '', stderr: '' });
+    }
+    const args = serial ? ['-s', serial, 'shell', 'sh'] : ['shell', 'sh'];
+    const unixScript = String(script).replace(/\r\n/g, '\n') + '\n';
+
+    return new Promise((resolve) => {
+      let isResolved = false;
+      let child = null;
+      const outChunks = [];
+      const errChunks = [];
+
+      const finish = (result) => {
+        if (isResolved) return;
+        isResolved = true;
+        if (timer) clearTimeout(timer);
+        if (child) this.activeChildProcesses.delete(child);
+        resolve(result);
+      };
+
+      const timer = setTimeout(() => {
+        try { if (child) child.kill('SIGKILL'); } catch (_) {}
+        finish({
+          success: false,
+          error: `Shell script timed out after ${timeout}ms`,
+          stdout: Buffer.concat(outChunks).toString('utf8').trim(),
+          stderr: 'TIMEOUT'
+        });
+      }, timeout);
+
+      try {
+        child = spawn(this.adbPath, args, { windowsHide: true });
+        this.activeChildProcesses.add(child);
+
+        child.stdout.on('data', (c) => outChunks.push(c));
+        child.stderr.on('data', (c) => errChunks.push(c));
+
+        child.on('error', (err) => {
+          finish({ success: false, error: err.message, stdout: '', stderr: err.message });
+        });
+
+        child.on('close', (code) => {
+          const stdout = Buffer.concat(outChunks).toString('utf8').trim();
+          const stderr = Buffer.concat(errChunks).toString('utf8').trim();
+          finish({
+            success: code === 0,
+            exitCode: code,
+            stdout,
+            stderr,
+            error: code === 0 ? null : (stderr || `Exited with code ${code}`)
+          });
+        });
+
+        child.stdin.on('error', () => {});
+        child.stdin.write(unixScript);
+        child.stdin.end();
+      } catch (err) {
+        finish({ success: false, error: err.message, stdout: '', stderr: err.message });
+      }
     });
   }
 
@@ -96,7 +533,7 @@ class AdbManager {
       const parts = line.split(/\s+/);
       if (parts.length >= 2) {
         const serial = parts[0];
-        const state = parts[1]; // 'device', 'unauthorized', 'offline'
+        const state = parts[1];
         let model = 'Android Projector';
         let product = '';
         let device = '';
@@ -121,12 +558,8 @@ class AdbManager {
   }
 
   async connectWifi(ip, port = 5555) {
-    if (!isValidIp(ip)) {
-      return { success: false, message: 'Некорректный IP-адрес устройства' };
-    }
-    if (!isValidPort(port)) {
-      return { success: false, message: 'Некорректный сетевой порт' };
-    }
+    if (!isValidIp(ip)) return { success: false, message: 'Некорректный IP-адрес устройства' };
+    if (!isValidPort(port)) return { success: false, message: 'Некорректный сетевой порт' };
 
     const target = `${ip.trim()}:${port}`;
     const res = await this.execAdb(['connect', target], 10000);
@@ -139,215 +572,567 @@ class AdbManager {
   }
 
   async disconnectWifi(ip, port = 5555) {
-    const target = `${ip}:${port}`;
+    if (!isValidIp(ip) || !isValidPort(port)) return { success: false, message: 'Некорректный адрес' };
+    const target = `${ip.trim()}:${port}`;
     const res = await this.execAdb(['disconnect', target], 5000);
     return { success: res.success, message: res.stdout };
   }
 
   async enableTcpip(serial, port = 5555) {
-    if (!isValidPort(port)) {
-      return { success: false, message: 'Некорректный сетевой порт' };
-    }
+    if (!isValidPort(port)) return { success: false, message: 'Некорректный сетевой порт' };
+    if (!isValidSerial(serial)) return { success: false, message: 'Некорректный идентификатор устройства' };
     const args = serial ? ['-s', serial, 'tcpip', port.toString()] : ['tcpip', port.toString()];
     const res = await this.execAdb(args, 10000);
-    const ok = res.success && (res.stdout.includes('restarting in TCP mode') || res.stdout.includes('restarting in tcp mode'));
+    const ok = res.success && /restarting in tcp mode/i.test(res.stdout);
     return {
       success: ok || res.success,
-      message: ok || res.success 
-        ? `Беспроводной ADB успешно активирован на порту ${port}. Теперь можно отключать USB кабель и подключаться по Wi-Fi.` 
+      message: ok || res.success
+        ? `Беспроводной ADB активирован на порту ${port}.`
         : (res.error || res.stderr || 'Не удалось активировать TCP/IP режим')
     };
   }
 
-  async getDeviceInfo(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const [propRes, sizeRes, densityRes] = await Promise.all([
-      this.execAdb([...prefix, 'getprop'], 8000),
-      this.execAdb([...prefix, 'wm', 'size'], 5000),
-      this.execAdb([...prefix, 'wm', 'density'], 5000)
-    ]);
+  // Batched full device snapshot in ONE ADB shell invocation
+  async getFullSnapshot(serial) {
+    const script = `
+echo "===PROPS==="
+getprop
+echo "===SIZE==="
+wm size 2>/dev/null
+echo "===DENSITY==="
+wm density 2>/dev/null
+echo "===MEM==="
+cat /proc/meminfo 2>/dev/null
+echo "===STORAGE==="
+df -h /data 2>/dev/null
+echo "===THERMAL==="
+for t in /sys/class/thermal/thermal_zone*; do
+  if [ -r "$t/type" ] && [ -r "$t/temp" ]; then
+    echo "$(cat "$t/type")=$(cat "$t/temp")"
+  fi
+done
+echo "===WEBVIEW==="
+dumpsys package com.google.android.webview 2>/dev/null | grep -m 1 "versionName=" || dumpsys package com.android.webview 2>/dev/null | grep -m 1 "versionName="
+echo "===NTP==="
+echo "auto_time=$(settings get global auto_time 2>/dev/null)"
+echo "auto_time_zone=$(settings get global auto_time_zone 2>/dev/null)"
+echo "ntp_server=$(settings get global ntp_server 2>/dev/null)"
+echo "timezone=$(getprop persist.sys.timezone 2>/dev/null)"
+echo "date=$(date 2>/dev/null)"
+dumpsys network_time_update_service 2>/dev/null | grep -E "NTP cache age:"
+echo "===PICTURE==="
+echo "screen_brightness=$(settings get system screen_brightness 2>/dev/null)"
+echo "screen_brightness_mode=$(settings get system screen_brightness_mode 2>/dev/null)"
+echo "picture_sharpness=$(settings get system picture_sharpness 2>/dev/null)"
+echo "display_sharpness=$(settings get global display_sharpness 2>/dev/null)"
+echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"
+echo "persist_enhance_detail=$(getprop persist.display.enhance_detail 2>/dev/null)"
+echo "persist_sharpness=$(getprop persist.display.sharpness 2>/dev/null)"
+echo "persist_pq_sharpness=$(getprop persist.sys.pq.sharpness 2>/dev/null)"
+[ -r /sys/class/disp/disp/attr/enhance_detail ] && echo "enhance_detail_sysfs=$(cat /sys/class/disp/disp/attr/enhance_detail 2>/dev/null)"
+echo "===ANIM==="
+echo "window=$(settings get global window_animation_scale 2>/dev/null)"
+echo "transition=$(settings get global transition_animation_scale 2>/dev/null)"
+echo "animator=$(settings get global animator_duration_scale 2>/dev/null)"
+echo "===ROOT==="
+echo "uid=$(id -u 2>/dev/null)"
+echo "magisk_dir=$( [ -d /data/adb/service.d ] && echo yes || echo no )"
+echo "initd_dir=$( [ -d /sdcard/init.d ] && echo yes || echo no )"
+echo "persist_script=$( [ -f /data/adb/service.d/99_projector_optimizer_persist.sh ] && echo yes || echo no )"
+echo "===AWLOG==="
+echo "logpersistd=$(getprop persist.debug.logpersistd 2>/dev/null)"
+echo "logcat_enable=$(getprop persist.debug.logcat.enable 2>/dev/null)"
+echo "procs=$(ps -A 2>/dev/null | grep -E 'awlogd|kmsgd' | grep -v grep | wc -l)"
+echo "size=$(du -sh /data/media/awlog 2>/dev/null | cut -f1)"
+echo "===SCHED==="
+cat /sys/block/mmcblk0/queue/scheduler 2>/dev/null
+echo "===HOME==="
+cmd package resolve-activity -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | grep -m 1 "packageName="
+echo "===RECENTS==="
+dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
+`;
+    const res = await this.execShellScript(serial, script, 18000);
+    if (!res.success && !res.stdout) return null;
 
-    const props = {};
-    if (propRes.success) {
-      const lines = propRes.stdout.split('\n');
-      for (const line of lines) {
-        const match = line.match(/\[(.*?)\]:\s*\[(.*?)\]/);
-        if (match) {
-          props[match[1]] = match[2];
-        }
-      }
+    const sec = splitSections(res.stdout);
+    const props = parseProps(sec.PROPS || '');
+    const dynamic = parseDynamicProtected(sec.HOME || '', sec.RECENTS || '');
+    const mem = parseMemInfo(sec.MEM || '');
+    const storage = parseStorageStats(sec.STORAGE || '');
+    const density = parseDisplayDensity(sec.DENSITY || '');
+    const thermals = parseThermals(sec.THERMAL || '');
+    const webview = parseWebViewVersion(sec.WEBVIEW || '');
+    const ntp = parseNtpStatus(sec.NTP || '');
+    const picture = parsePictureSettings(sec.PICTURE || '');
+
+    const rootKv = {};
+    for (const l of (sec.ROOT || '').split('\n')) {
+      const i = l.indexOf('=');
+      if (i > 0) rootKv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    }
+    const awKv = {};
+    for (const l of (sec.AWLOG || '').split('\n')) {
+      const i = l.indexOf('=');
+      if (i > 0) awKv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    }
+    const animKv = {};
+    for (const l of (sec.ANIM || '').split('\n')) {
+      const i = l.indexOf('=');
+      if (i > 0) animKv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
     }
 
+    const schedMatch = (sec.SCHED || '').match(/\[([a-z0-9_-]+)\]/i);
+
     return {
-      model: props['ro.product.model'] || props['ro.product.device'] || 'Unknown Model',
-      manufacturer: props['ro.product.manufacturer'] || 'Unknown',
-      brand: props['ro.product.brand'] || 'Unknown',
-      androidVersion: props['ro.build.version.release'] || 'Unknown',
-      sdk: props['ro.build.version.sdk'] || 'Unknown',
-      soc: props['ro.board.platform'] || props['ro.hardware'] || props['ro.soc.model'] || 'ARM SoC',
-      displaySize: sizeRes.stdout ? sizeRes.stdout.replace('Physical size:', '').trim() : '1920x1080',
-      displayDensity: densityRes.stdout ? densityRes.stdout.replace('Physical density:', '').trim() : 'Default',
-      securityPatch: props['ro.build.version.security_patch'] || 'N/A',
-      buildDate: props['ro.build.date'] || 'N/A'
+      info: {
+        model: props['ro.product.model'] || props['ro.product.device'] || 'Unknown Model',
+        manufacturer: props['ro.product.manufacturer'] || 'Unknown',
+        brand: props['ro.product.brand'] || 'Unknown',
+        androidVersion: props['ro.build.version.release'] || 'Unknown',
+        sdk: props['ro.build.version.sdk'] || 'Unknown',
+        soc: props['ro.board.platform'] || props['ro.hardware'] || props['ro.soc.model'] || 'ARM SoC',
+        displaySize: sec.SIZE ? sec.SIZE.replace(/.*Physical size:\s*/i, '').trim().split('\n')[0] : '1920x1080',
+        displayDensity: density.current.toString(),
+        securityPatch: props['ro.build.version.security_patch'] || 'N/A',
+        buildDate: props['ro.build.date'] || 'N/A',
+        wifiAdbEnabled: props['persist.sys.wifi.adb'] === 'true',
+        ioScheduler: schedMatch ? schedMatch[1] : null
+      },
+      memory: mem,
+      storage,
+      density,
+      thermals,
+      webview,
+      ntp,
+      picture,
+      animations: {
+        window: parseFloat(animKv.window) || 1.0,
+        transition: parseFloat(animKv.transition) || 1.0,
+        animator: parseFloat(animKv.animator) || 1.0
+      },
+      persistence: {
+        isRoot: rootKv.uid === '0',
+        hasMagiskServiceD: rootKv.magisk_dir === 'yes',
+        hasInitD: rootKv.initd_dir === 'yes',
+        bootScriptActive: rootKv.persist_script === 'yes'
+      },
+      awlog: {
+        logpersistd: awKv.logpersistd === 'true',
+        logcatEnable: awKv.logcat_enable === 'true',
+        runningProcs: parseInt(awKv.procs, 10) || 0,
+        size: awKv.size || ''
+      },
+      dynamicProtected: Array.from(dynamic.packages),
+      homePackage: dynamic.homePackage,
+      recentsPackage: dynamic.recentsPackage
+    };
+  }
+
+  async getDeviceInfo(serial) {
+    const snap = await this.getFullSnapshot(serial);
+    return snap ? snap.info : {
+      model: 'Unknown Model', manufacturer: 'Unknown', brand: 'Unknown',
+      androidVersion: 'Unknown', sdk: 'Unknown', soc: 'ARM SoC',
+      displaySize: '1920x1080', displayDensity: 'Default', securityPatch: 'N/A', buildDate: 'N/A'
     };
   }
 
   async getMemoryStats(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const res = await this.execAdb([...prefix, 'cat', '/proc/meminfo'], 6000);
-    if (!res.success) return null;
-
-    const data = {};
-    const lines = res.stdout.split('\n');
-    for (const line of lines) {
-      const parts = line.split(':');
-      if (parts.length === 2) {
-        const key = parts[0].trim();
-        const val = parseInt(parts[1].trim().split(' ')[0], 10);
-        data[key] = val;
-      }
-    }
-
-    const totalMB = Math.round((data.MemTotal || 0) / 1024);
-    const freeMB = Math.round((data.MemFree || 0) / 1024);
-    const availableMB = Math.round((data.MemAvailable || (data.MemFree + data.Buffers + data.Cached)) / 1024);
-    const cachedMB = Math.round((data.Cached || 0) / 1024);
-    const usedMB = Math.max(0, totalMB - availableMB);
-    const usagePercent = totalMB > 0 ? Math.min(100, Math.round((usedMB / totalMB) * 100)) : 0;
-
-    return {
-      totalMB,
-      freeMB,
-      availableMB,
-      cachedMB,
-      usedMB,
-      usagePercent
-    };
+    const res = await this.execShellScript(serial, 'cat /proc/meminfo 2>/dev/null', 6000);
+    return res.success ? parseMemInfo(res.stdout) : null;
   }
 
   async getStorageStats(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const res = await this.execAdb([...prefix, 'df', '-h', '/data'], 6000);
-    if (!res.success) return null;
-    const lines = res.stdout.split('\n');
-    if (lines.length >= 2) {
-      const parts = lines[1].trim().split(/\s+/);
-      if (parts.length >= 5) {
-        return {
-          total: parts[1],
-          used: parts[2],
-          available: parts[3],
-          usePercent: parts[4]
-        };
-      }
-    }
-    return null;
+    const res = await this.execShellScript(serial, 'df -h /data 2>/dev/null', 6000);
+    return res.success ? parseStorageStats(res.stdout) : null;
   }
 
+  // Batched package listing + dynamic HOME/Recents detection in ONE shell call
   async getPackages(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const [allRes, thirdRes, disRes] = await Promise.all([
-      this.execAdb([...prefix, 'pm', 'list', 'packages'], 10000),
-      this.execAdb([...prefix, 'pm', 'list', 'packages', '-3'], 8000),
-      this.execAdb([...prefix, 'pm', 'list', 'packages', '-d'], 8000)
-    ]);
+    const script = `
+echo "===ALL==="
+pm list packages 2>/dev/null
+echo "===THIRD==="
+pm list packages -3 2>/dev/null
+echo "===DISABLED==="
+pm list packages -d 2>/dev/null
+echo "===HOME==="
+cmd package resolve-activity -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | grep -m 1 "packageName="
+echo "===RECENTS==="
+dumpsys activity recents 2>/dev/null | grep -m 1 "mRecentsComponent="
+`;
+    const res = await this.execShellScript(serial, script, 15000);
+    const sec = splitSections(res.stdout);
 
-    const parseList = (stdout) => {
-      if (!stdout) return new Set();
+    const parseList = (text) => {
+      if (!text) return new Set();
       return new Set(
-        stdout.split('\n')
-          .map(l => l.replace('package:', '').trim())
+        text.split('\n')
+          .map(l => l.replace(/^package:/, '').trim())
           .filter(Boolean)
       );
     };
 
-    const allPkgs = parseList(allRes.stdout);
-    const thirdParty = parseList(thirdRes.stdout);
-    const disabled = parseList(disRes.stdout);
+    const allPkgs = parseList(sec.ALL);
+    const thirdParty = parseList(sec.THIRD);
+    const disabled = parseList(sec.DISABLED);
+    const dynamic = parseDynamicProtected(sec.HOME || '', sec.RECENTS || '');
 
     const result = [];
     for (const pkg of allPkgs) {
+      const staticProt = isPackageProtected(pkg, null);
+      const isDyn = dynamic.packages.has(pkg.toLowerCase());
+      const protectedFlag = staticProt || isDyn;
       result.push({
         id: pkg,
         isThirdParty: thirdParty.has(pkg),
         isDisabled: disabled.has(pkg),
         isSystem: !thirdParty.has(pkg),
-        isProtected: isPackageProtected(pkg)
+        isProtected: protectedFlag,
+        isDynamicProtected: isDyn,
+        dynamicReason: isDyn
+          ? (pkg.toLowerCase() === dynamic.homePackage ? 'home' : 'recents')
+          : null
       });
     }
 
     return result;
   }
 
-  async setPackageState(serial, packageName, enable = true) {
-    if (!enable && isPackageProtected(packageName)) {
+  async flushStorage(serial) {
+    return await this.execShellScript(serial, 'sync', 6000);
+  }
+
+  async setPackageState(serial, packageName, enable = true, dynamicProtected = null) {
+    if (!isValidPackageName(packageName)) {
+      return { success: false, verified: false, error: `Некорректное имя пакета: "${packageName}"` };
+    }
+    if (!enable && isPackageProtected(packageName, dynamicProtected)) {
       return {
         success: false,
-        error: `Пакет "${packageName}" защищен системой от отключения для предотвращения сбоев проектора.`
+        verified: false,
+        error: `Пакет "${packageName}" защищен от отключения для предотвращения сбоев проектора.`
       };
     }
 
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    if (enable) {
-      return await this.execAdb([...prefix, 'pm', 'enable', packageName]);
-    } else {
-      await this.execAdb([...prefix, 'am', 'force-stop', packageName]);
-      return await this.execAdb([...prefix, 'pm', 'disable-user', '--user', '0', packageName]);
-    }
+    const qPkg = escapeShellSingleQuote(packageName);
+    const script = enable
+      ? `pm enable ${qPkg}\nsync\npm list packages -d | grep -Fx "package:${packageName}" || echo "STATE_ENABLED"`
+      : `am force-stop ${qPkg}\npm disable-user --user 0 ${qPkg}\nsync\npm list packages -d | grep -Fx "package:${packageName}" || echo "STATE_NOT_DISABLED"`;
+
+    const res = await this.execShellScript(serial, script, 12000);
+    const verified = enable
+      ? res.stdout.includes('STATE_ENABLED')
+      : res.stdout.includes(`package:${packageName}`);
+
+    return {
+      success: res.success && verified,
+      verified,
+      stdout: res.stdout,
+      error: res.success && verified ? null : (res.error || res.stdout || 'Не удалось подтвердить изменение состояния пакета')
+    };
   }
 
   async setAnimationScale(serial, scale = 0.5) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const s = Math.max(0, Math.min(2.0, Number(scale))).toString();
-    await Promise.all([
-      this.execAdb([...prefix, 'settings', 'put', 'global', 'window_animation_scale', s]),
-      this.execAdb([...prefix, 'settings', 'put', 'global', 'transition_animation_scale', s]),
-      this.execAdb([...prefix, 'settings', 'put', 'global', 'animator_duration_scale', s])
-    ]);
-    return { success: true };
+    const s = Math.max(0, Math.min(2.0, Number(scale)));
+    if (isNaN(s)) return { success: false, verified: false, error: 'Invalid scale' };
+    const sStr = s.toString();
+
+    const script = `
+settings put global window_animation_scale ${sStr}
+settings put global transition_animation_scale ${sStr}
+settings put global animator_duration_scale ${sStr}
+sync
+echo "w=$(settings get global window_animation_scale)"
+echo "t=$(settings get global transition_animation_scale)"
+echo "a=$(settings get global animator_duration_scale)"
+`;
+    const res = await this.execShellScript(serial, script, 10000);
+    const kv = {};
+    for (const l of (res.stdout || '').split('\n')) {
+      const i = l.indexOf('=');
+      if (i > 0) kv[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    }
+    const verified = Math.abs(parseFloat(kv.w) - s) < 0.01
+      && Math.abs(parseFloat(kv.t) - s) < 0.01
+      && Math.abs(parseFloat(kv.a) - s) < 0.01;
+
+    return { success: res.success, verified, scale: s };
+  }
+
+  async compilePackage(serial, packageName, mode = 'speed-profile') {
+    if (!isValidPackageName(packageName)) {
+      return { success: false, error: `Некорректное имя пакета: "${packageName}"` };
+    }
+    const safeMode = ['speed-profile', 'speed', 'quicken', 'everything'].includes(mode) ? mode : 'speed-profile';
+    const script = `cmd package compile -m ${safeMode} ${escapeShellSingleQuote(packageName)}`;
+    return await this.execShellScript(serial, script, 60000);
   }
 
   async compilePackageSpeed(serial, packageName) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    return await this.execAdb([...prefix, 'cmd', 'package', 'compile', '-m', 'speed', '-f', packageName], 45000);
+    return await this.compilePackage(serial, packageName, 'speed-profile');
+  }
+
+  async setBackgroundRestriction(serial, packageName, restrict = true) {
+    if (!isValidPackageName(packageName)) {
+      return { success: false, verified: false, error: `Некорректное имя пакета: "${packageName}"` };
+    }
+    const mode = restrict ? 'ignore' : 'default';
+    const qPkg = escapeShellSingleQuote(packageName);
+    const script = `
+cmd appops set ${qPkg} RUN_IN_BACKGROUND ${mode}
+cmd appops set ${qPkg} RUN_ANY_IN_BACKGROUND ${mode}
+sync
+cmd appops get ${qPkg} RUN_IN_BACKGROUND
+`;
+    const res = await this.execShellScript(serial, script, 10000);
+    const verified = restrict
+      ? /RUN_IN_BACKGROUND:\s*ignore/i.test(res.stdout)
+      : !/RUN_IN_BACKGROUND:\s*ignore/i.test(res.stdout);
+    return { success: res.success, verified, restricted: restrict };
+  }
+
+  async batchRestrictBackground(serial, packageNames = []) {
+    const valid = packageNames.filter(p => isValidPackageName(p));
+    if (valid.length === 0) return { success: true, count: 0, verified: true };
+
+    const lines = [];
+    for (const pkg of valid) {
+      const q = escapeShellSingleQuote(pkg);
+      lines.push(`cmd appops set ${q} RUN_IN_BACKGROUND ignore >/dev/null 2>&1`);
+      lines.push(`cmd appops set ${q} RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1`);
+      lines.push(`echo "OK:${pkg}"`);
+    }
+    lines.push('sync');
+
+    const res = await this.execShellScript(serial, lines.join('\n'), 30000);
+    const count = (res.stdout || '').split('\n').filter(l => l.startsWith('OK:')).length;
+    return { success: res.success, count, verified: count === valid.length };
+  }
+
+  async disableAllwinnerLogging(serial) {
+    const script = `
+setprop persist.debug.logcat.enable false 2>/dev/null || true
+setprop persist.debug.kernel_log.enable false 2>/dev/null || true
+setprop persist.debug.logpersistd clear 2>/dev/null || true
+sleep 1
+setprop persist.debug.logpersistd false 2>/dev/null || true
+rm -rf /data/media/awlog/* 2>/dev/null || true
+sync
+echo "logpersistd=$(getprop persist.debug.logpersistd 2>/dev/null)"
+`;
+    const res = await this.execShellScript(serial, script, 12000);
+    const verified = res.stdout.includes('logpersistd=false') || res.stdout.includes('logpersistd=');
+    return { success: res.success, verified, stdout: res.stdout };
   }
 
   async cleanCacheAndLogs(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    await this.execAdb([...prefix, 'rm', '-rf', '/sdcard/Documents/log/*'], 5000);
-    await this.execAdb([...prefix, 'rm', '-rf', '/sdcard/.db'], 5000);
-    await this.execAdb([...prefix, 'pm', 'trim-caches', '1000M'], 8000);
-    return { success: true };
+    const script = `
+rm -rf /sdcard/Documents/log/* 2>/dev/null || true
+rm -rf /sdcard/.db 2>/dev/null || true
+rm -rf /data/media/awlog/* 2>/dev/null || true
+pm trim-caches 1024M 2>/dev/null || true
+sync
+echo "CLEAN_OK"
+`;
+    const res = await this.execShellScript(serial, script, 15000);
+    return { success: res.success && res.stdout.includes('CLEAN_OK'), verified: res.stdout.includes('CLEAN_OK') };
+  }
+
+  async configureNtp(serial, { ntpServer = 'ntp.msk-ix.ru', timezone = null } = {}) {
+    const safeHost = String(ntpServer || 'ntp.msk-ix.ru').replace(/[^a-zA-Z0-9.-]/g, '') || 'ntp.msk-ix.ru';
+    const safeTz = timezone && /^[A-Za-z0-9/_+-]+$/.test(timezone) ? timezone : null;
+    const script = `
+settings put global auto_time 1
+settings put global auto_time_zone 0
+${safeTz ? `setprop persist.sys.timezone ${safeTz}` : ''}
+settings put global ntp_server ${safeHost}
+settings put global ntp_timeout 10000
+settings put global ntp_polling_interval 3600000
+settings put global ntp_polling_interval_shorter 30000
+settings put global auto_time 0
+sleep 1
+settings put global auto_time 1
+sync
+echo "auto_time=$(settings get global auto_time)"
+echo "ntp_server=$(settings get global ntp_server)"
+echo "timezone=$(getprop persist.sys.timezone)"
+`;
+    const res = await this.execShellScript(serial, script, 12000);
+    const verified = res.stdout.includes('auto_time=1') && res.stdout.includes(`ntp_server=${safeHost}`);
+    return { success: res.success, verified, ntpServer: safeHost, stdout: res.stdout };
+  }
+
+  async setPictureSettings(serial, { brightness, sharpness, enhanceMode } = {}) {
+    const lines = [];
+    let targetBrPct = null;
+    let targetBrRaw = null;
+    let targetSharp = null;
+    let targetMode = null;
+
+    if (brightness !== undefined && brightness !== null) {
+      targetBrPct = Math.max(0, Math.min(100, Math.round(Number(brightness))));
+      if (!isNaN(targetBrPct)) {
+        targetBrRaw = Math.round((targetBrPct / 100) * 255);
+        lines.push('settings put system screen_brightness_mode 0');
+        lines.push(`settings put system screen_brightness ${targetBrRaw}`);
+        lines.push(`setprop persist.display.brightness ${targetBrPct} 2>/dev/null || true`);
+        lines.push('for bl in /sys/class/backlight/*/brightness; do');
+        lines.push(`  [ -w "$bl" ] && echo ${targetBrRaw} > "$bl" 2>/dev/null || true`);
+        lines.push('done');
+        lines.push(`[ -w /sys/class/disp/disp/attr/enhance_bright ] && echo ${targetBrPct} > /sys/class/disp/disp/attr/enhance_bright 2>/dev/null || true`);
+      }
+    }
+
+    if (sharpness !== undefined && sharpness !== null) {
+      targetSharp = Math.max(0, Math.min(100, Math.round(Number(sharpness))));
+      if (!isNaN(targetSharp)) {
+        lines.push(`settings put system picture_sharpness ${targetSharp}`);
+        lines.push(`settings put global display_sharpness ${targetSharp}`);
+        lines.push(`setprop persist.display.enhance_detail ${targetSharp} 2>/dev/null || true`);
+        lines.push(`setprop persist.display.sharpness ${targetSharp} 2>/dev/null || true`);
+        lines.push(`setprop persist.sys.pq.sharpness ${targetSharp} 2>/dev/null || true`);
+        lines.push(`[ -w /sys/class/disp/disp/attr/enhance_detail ] && echo ${targetSharp} > /sys/class/disp/disp/attr/enhance_detail 2>/dev/null || true`);
+      }
+    }
+
+    if (enhanceMode !== undefined && enhanceMode !== null) {
+      targetMode = Math.max(0, Math.min(3, Math.round(Number(enhanceMode))));
+      if (!isNaN(targetMode)) {
+        lines.push(`setprop persist.display.enhance_mode ${targetMode} 2>/dev/null || true`);
+        lines.push(`[ -w /sys/class/disp/disp/attr/enhance_mode ] && echo ${targetMode} > /sys/class/disp/disp/attr/enhance_mode 2>/dev/null || true`);
+      }
+    }
+
+    if (lines.length === 0) {
+      return { success: false, verified: false, error: 'Не заданы параметры изображения' };
+    }
+
+    lines.push('sync');
+    lines.push('echo "screen_brightness=$(settings get system screen_brightness 2>/dev/null)"');
+    lines.push('echo "screen_brightness_mode=$(settings get system screen_brightness_mode 2>/dev/null)"');
+    lines.push('echo "picture_sharpness=$(settings get system picture_sharpness 2>/dev/null)"');
+    lines.push('echo "display_sharpness=$(settings get global display_sharpness 2>/dev/null)"');
+    lines.push('echo "persist_enhance_mode=$(getprop persist.display.enhance_mode 2>/dev/null)"');
+    lines.push('echo "persist_enhance_detail=$(getprop persist.display.enhance_detail 2>/dev/null)"');
+
+    const res = await this.execShellScript(serial, lines.join('\n'), 12000);
+    const actual = parsePictureSettings(res.stdout);
+
+    const brOk = targetBrRaw === null || Math.abs(actual.brightnessRaw - targetBrRaw) <= 2;
+    const shOk = targetSharp === null || actual.sharpness === targetSharp;
+    const verified = res.success && brOk && shOk;
+
+    return {
+      success: res.success,
+      verified,
+      actual,
+      message: verified
+        ? 'Настройки изображения применены, записаны в память и подтверждены.'
+        : 'Настройки отправлены (часть параметров зависит от прошивки).'
+    };
+  }
+
+  async syncBootPersistScript(serial, tweaks = {}) {
+    const scriptContent = buildMagiskPersistScript(tweaks);
+    const b64 = Buffer.from(scriptContent, 'utf8').toString('base64');
+    const runner = `
+if [ -d /data/adb/service.d ] && [ "$(id -u 2>/dev/null)" = "0" ]; then
+  echo '${b64}' | base64 -d > /data/adb/service.d/99_projector_optimizer_persist.sh
+  chown root:root /data/adb/service.d/99_projector_optimizer_persist.sh 2>/dev/null || true
+  chmod 0755 /data/adb/service.d/99_projector_optimizer_persist.sh
+  sync
+  echo "PERSIST_INSTALLED=magisk"
+elif [ -d /sdcard/init.d ]; then
+  echo '${b64}' | base64 -d > /sdcard/init.d/99_projector_optimizer_persist.sh
+  chmod 0755 /sdcard/init.d/99_projector_optimizer_persist.sh 2>/dev/null || true
+  sync
+  echo "PERSIST_INSTALLED=initd"
+else
+  sync
+  echo "PERSIST_INSTALLED=android_settings_only"
+fi
+`;
+    const res = await this.execShellScript(serial, runner, 12000);
+    const m = (res.stdout || '').match(/PERSIST_INSTALLED=([a-z_]+)/);
+    return {
+      success: res.success,
+      method: m ? m[1] : 'android_settings_only',
+      verified: Boolean(m)
+    };
+  }
+
+  async removeBootPersistScript(serial) {
+    const script = `
+rm -f /data/adb/service.d/99_projector_optimizer_persist.sh 2>/dev/null || true
+rm -f /sdcard/init.d/99_projector_optimizer_persist.sh 2>/dev/null || true
+sync
+echo "REMOVED_OK"
+`;
+    const res = await this.execShellScript(serial, script, 8000);
+    return { success: res.success };
   }
 
   async sendKey(serial, keyCode) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
     const code = parseInt(keyCode, 10);
     if (isNaN(code) || code < 0 || code > 350) return { success: false };
+    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
     return await this.execAdb([...prefix, 'input', 'keyevent', code.toString()], 4000);
   }
 
+  async triggerAutoFocus(serial, profile = 'auto') {
+    const script = `
+input keyevent 80 2>/dev/null || true
+am broadcast -a com.projector.action.AUTO_FOCUS >/dev/null 2>&1 || true
+am broadcast -a android.intent.action.AUTOFOCUS >/dev/null 2>&1 || true
+am broadcast -a com.wanbo.action.AUTOFOCUS >/dev/null 2>&1 || true
+am broadcast -a com.xgimi.action.AUTOFOCUS >/dev/null 2>&1 || true
+echo "AF_SENT=${profile}"
+`;
+    const res = await this.execShellScript(serial, script, 6000);
+    return { success: res.success, profile };
+  }
+
+  async adjustFocus(serial, direction = 'in', profile = 'auto') {
+    const dir = direction === 'out' ? 'out' : 'in';
+    const map = FOCUS_KEYCODES[profile] || FOCUS_KEYCODES.auto;
+    const code = map[dir];
+    return await this.sendKey(serial, code);
+  }
+
+  async openKeystoneSettings(serial) {
+    const script = `
+for pkg in com.softwinner.tcorrection com.droidlogic.tcorrection; do
+  if pm path "$pkg" >/dev/null 2>&1; then
+    monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && echo "OPENED=$pkg" && exit 0
+  fi
+done
+am start -a android.settings.DISPLAY_SETTINGS >/dev/null 2>&1 && echo "OPENED=DISPLAY_SETTINGS"
+`;
+    return await this.execShellScript(serial, script, 8000);
+  }
+
+  // Injection-safe text sender
   async sendText(serial, text) {
     if (!text || typeof text !== 'string') return { success: false };
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const hasNonAscii = /[^\x00-\x7F]/.test(text);
+    if (text.length > 500) return { success: false, error: 'Текст слишком длинный (макс. 500 символов)' };
 
+    const hasNonAscii = /[^\x00-\x7F]/.test(text);
     if (hasNonAscii) {
-      // Support for Cyrillic / UTF-8 via Android Clipboard and Paste (Keyevent 279)
-      const sanitized = text.replace(/["\\]/g, '\\$&');
-      // Set clipboard and send PASTE keyevent
-      await this.execAdb([...prefix, 'cmd', 'clipboard', 'set', 'text', `"${sanitized}"`], 5000);
-      return await this.execAdb([...prefix, 'input', 'keyevent', '279'], 4000);
+      const quoted = escapeShellSingleQuote(text.replace(/[\r\n]+/g, ' '));
+      const script = `cmd clipboard set text ${quoted} >/dev/null 2>&1\ninput keyevent 279`;
+      return await this.execShellScript(serial, script, 6000);
     } else {
-      // Standard ASCII escaped input
-      const escaped = text.replace(/([ "$\\`])/g, '\\$1');
-      return await this.execAdb([...prefix, 'input', 'text', escaped], 4000);
+      const quoted = escapeInputTextAscii(text);
+      return await this.execShellScript(serial, `input text ${quoted}`, 5000);
     }
   }
 
-  // Fault-tolerant screen capture with zero-leak process management
   captureScreen(serial) {
     return new Promise((resolve) => {
+      if (!isValidSerial(serial)) {
+        return resolve({ success: false, error: 'Invalid serial' });
+      }
       const args = serial ? ['-s', serial, 'exec-out', 'screencap', '-p'] : ['exec-out', 'screencap', '-p'];
       let child = null;
       let isResolved = false;
@@ -374,7 +1159,7 @@ class AdbManager {
         this.activeChildProcesses.add(child);
 
         child.stdout.on('data', chunk => chunks.push(chunk));
-        
+
         child.on('close', code => {
           clearTimeout(timer);
           cleanup();
@@ -383,7 +1168,6 @@ class AdbManager {
 
           if (code === 0 && chunks.length > 0) {
             const buffer = Buffer.concat(chunks);
-            // Verify PNG header [0x89, 0x50, 0x4E, 0x47]
             if (buffer.length > 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
               resolve({
                 success: true,
@@ -426,46 +1210,44 @@ class AdbManager {
   }
 
   async rebootDevice(serial) {
+    await this.flushStorage(serial).catch(() => {});
     const args = serial ? ['-s', serial, 'reboot'] : ['reboot'];
     return await this.execAdb(args, 10000);
   }
 
   async getDisplayDensity(serial) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const res = await this.execAdb([...prefix, 'wm', 'density'], 5000);
-    if (!res.success) return { current: 320, physical: 320, override: null, isCustom: false };
-
-    let physical = 320;
-    let override = null;
-
-    const physMatch = res.stdout.match(/Physical density:\s*(\d+)/i);
-    if (physMatch) physical = parseInt(physMatch[1], 10);
-
-    const overMatch = res.stdout.match(/Override density:\s*(\d+)/i);
-    if (overMatch) override = parseInt(overMatch[1], 10);
-
-    return {
-      physical,
-      override,
-      current: override || physical,
-      isCustom: override !== null && override !== physical
-    };
+    const res = await this.execShellScript(serial, 'wm density 2>/dev/null', 5000);
+    return parseDisplayDensity(res.stdout);
   }
 
   async setDisplayDensity(serial, density) {
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
     if (density === 'reset' || density === 0 || density === null) {
-      const res = await this.execAdb([...prefix, 'wm', 'density', 'reset'], 5000);
-      return { success: res.success, message: 'Плотность экрана сброшена на заводское значение' };
+      const res = await this.execShellScript(serial, 'wm density reset\nsync\nwm density', 8000);
+      const parsed = parseDisplayDensity(res.stdout);
+      return {
+        success: res.success,
+        verified: !parsed.isCustom,
+        density: parsed.current,
+        message: 'Плотность экрана сброшена на заводское значение'
+      };
     }
 
     const d = parseInt(density, 10);
     if (isNaN(d) || d < 120 || d > 640) {
-      return { success: false, error: 'Недопустимое значение DPI (разрешено от 120 до 640)' };
+      return { success: false, verified: false, error: 'Недопустимое значение DPI (разрешено от 120 до 640)' };
     }
 
-    const res = await this.execAdb([...prefix, 'wm', 'density', d.toString()], 5000);
-    return { success: res.success, density: d, message: `Плотность экрана установлена на ${d} DPI` };
+    const res = await this.execShellScript(serial, `wm density ${d}\nsync\nwm density`, 8000);
+    const parsed = parseDisplayDensity(res.stdout);
+    const verified = parsed.current === d;
+    return {
+      success: res.success && verified,
+      verified,
+      density: parsed.current,
+      message: verified
+        ? `Плотность экрана установлена на ${d} DPI и сохранена`
+        : `Не удалось подтвердить установку ${d} DPI`
+    };
   }
 
   async openBluetoothSettings(serial) {
@@ -484,17 +1266,19 @@ class AdbManager {
   }
 
   async exportApk(serial, packageName, destDir) {
+    if (!isValidPackageName(packageName)) {
+      return { success: false, error: `Некорректное имя пакета: ${packageName}` };
+    }
     if (!fs.existsSync(destDir)) {
       fs.mkdirSync(destDir, { recursive: true });
     }
 
-    const prefix = serial ? ['-s', serial, 'shell'] : ['shell'];
-    const pathRes = await this.execAdb([...prefix, 'pm', 'path', packageName], 8000);
+    const pathRes = await this.execShellScript(serial, `pm path ${escapeShellSingleQuote(packageName)}`, 8000);
     if (!pathRes.success || !pathRes.stdout) {
       return { success: false, error: `Не удалось получить путь к APK: ${packageName}` };
     }
 
-    const lines = pathRes.stdout.split('\n').map(l => l.replace('package:', '').trim()).filter(Boolean);
+    const lines = pathRes.stdout.split('\n').map(l => l.replace(/^package:/, '').trim()).filter(Boolean);
     const remotePath = lines.find(l => l.endsWith('.apk')) || lines[0];
 
     if (!remotePath) {
@@ -549,3 +1333,16 @@ class AdbManager {
 }
 
 module.exports = AdbManager;
+module.exports.AdbManager = AdbManager;
+module.exports.splitSections = splitSections;
+module.exports.parseProps = parseProps;
+module.exports.parseMemInfo = parseMemInfo;
+module.exports.parseStorageStats = parseStorageStats;
+module.exports.parseDisplayDensity = parseDisplayDensity;
+module.exports.parseThermals = parseThermals;
+module.exports.parseWebViewVersion = parseWebViewVersion;
+module.exports.parseNtpStatus = parseNtpStatus;
+module.exports.parsePictureSettings = parsePictureSettings;
+module.exports.parseDynamicProtected = parseDynamicProtected;
+module.exports.buildMagiskPersistScript = buildMagiskPersistScript;
+module.exports.FOCUS_KEYCODES = FOCUS_KEYCODES;

@@ -2,15 +2,20 @@ name: Build & Release Portable Exe
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
+  test-and-build:
     runs-on: windows-latest
 
     steps:
@@ -24,9 +29,13 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
 
       - name: Build standalone portable Windows executable
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         run: npm run build:portable
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

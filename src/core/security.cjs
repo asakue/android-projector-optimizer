@@ -1,6 +1,8 @@
 // Security & Reliability Validator for Android Projector Optimizer
 
 const IP_REGEX = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
+const PACKAGE_REGEX = /^[a-zA-Z0-9._-]+$/;
+const SERIAL_REGEX = /^[a-zA-Z0-9._:-]+$/;
 
 const ALLOWED_DOWNLOAD_DOMAINS = [
   'github.com',
@@ -22,7 +24,6 @@ const PROTECTED_SYSTEM_PACKAGES = new Set([
   'com.android.packageinstaller',
   'com.google.android.packageinstaller',
   'com.android.inputmethod.latin',
-  'com.google.android.inputmethod.latin',
   'com.android.bluetooth',
   'com.android.server.telecom',
   'com.android.keychain',
@@ -33,7 +34,6 @@ const PROTECTED_SYSTEM_PACKAGES = new Set([
   'com.droidlogic.tcorrection',
   'com.droidlogic.tvinput',     // HDMI / AV video input framework
   'com.master.accessibility',   // Virtual remote control cursor (NetflixMouse)
-  'com.jm.jmlauncher',          // Chinese firmware boot coordinator
   'com.master.t972',            // Primary projector launcher
   'com.bozee.usbdisplay',       // Screen mirroring daemon
   'com.droidlogic.miracast'     // Wireless display receiver
@@ -64,11 +64,46 @@ function isValidPort(port) {
   return !isNaN(num) && num >= 1 && num <= 65535;
 }
 
-function isPackageProtected(packageId) {
+function isValidPackageName(pkg) {
+  if (typeof pkg !== 'string') return false;
+  const clean = pkg.trim();
+  if (clean.length < 2 || clean.length > 200) return false;
+  if (clean.includes('..')) return false;
+  if (!PACKAGE_REGEX.test(clean)) return false;
+  return clean === 'android' || clean.includes('.');
+}
+
+function isValidSerial(serial) {
+  if (serial === null || serial === undefined || serial === '') return true;
+  if (typeof serial !== 'string') return false;
+  return SERIAL_REGEX.test(serial.trim()) && serial.trim().length <= 128;
+}
+
+function escapeShellSingleQuote(str) {
+  return `'${String(str).replace(/'/g, "'\\''")}'`;
+}
+
+function escapeInputTextAscii(str) {
+  const normalized = String(str).replace(/[\r\n]+/g, ' ').replace(/ /g, '%s');
+  return escapeShellSingleQuote(normalized);
+}
+
+function isPackageProtected(packageId, dynamicProtected = null) {
   if (!packageId || typeof packageId !== 'string') return true;
   const cleanId = packageId.trim().toLowerCase();
 
-  // Check exact blacklist
+  // Dynamic runtime protection (active HOME launcher & Recents component)
+  if (dynamicProtected) {
+    if (dynamicProtected instanceof Set) {
+      if (dynamicProtected.has(cleanId)) return true;
+    } else if (Array.isArray(dynamicProtected)) {
+      if (dynamicProtected.some(p => typeof p === 'string' && p.trim().toLowerCase() === cleanId)) {
+        return true;
+      }
+    }
+  }
+
+  // Check exact whitelist
   if (PROTECTED_SYSTEM_PACKAGES.has(cleanId)) {
     return true;
   }
@@ -88,7 +123,7 @@ function isPackageProtected(packageId) {
 function isSafeDownloadUrl(targetUrl) {
   try {
     const parsed = new URL(targetUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.protocol !== 'https:') return false;
     const hostname = parsed.hostname.toLowerCase();
     return ALLOWED_DOWNLOAD_DOMAINS.some(domain => hostname === domain || hostname.endsWith(`.${domain}`));
   } catch (_) {
@@ -99,6 +134,10 @@ function isSafeDownloadUrl(targetUrl) {
 module.exports = {
   isValidIp,
   isValidPort,
+  isValidPackageName,
+  isValidSerial,
+  escapeShellSingleQuote,
+  escapeInputTextAscii,
   isPackageProtected,
   isSafeDownloadUrl
 };

@@ -14,7 +14,7 @@
         <div class="brand-logo" id="brand-logo-icon"></div>
         <div class="brand-info">
           <h1 style="font-size: 13px;" data-i18n="brand.title">Projector Optimizer</h1>
-          <span data-i18n="brand.version">Android v1.1</span>
+          <span data-i18n="brand.version">Android v1.2</span>
         </div>
       </div>
 
@@ -30,7 +30,7 @@
         </a>
         <a class="nav-item" data-view="turbo">
           <span class="nav-icon" id="icon-nav-turbo"></span>
-          <span data-i18n="nav.turbo">Турбо-ускорение</span>
+          <span data-i18n="nav.turbo">Турбо & Картинка</span>
         </a>
         <a class="nav-item" data-view="apps">
           <span class="nav-icon" id="icon-nav-apps"></span>
@@ -38,7 +38,7 @@
         </a>
         <a class="nav-item" data-view="remote">
           <span class="nav-icon" id="icon-nav-remote"></span>
-          <span data-i18n="nav.remote">Экран & Пульт</span>
+          <span data-i18n="nav.remote">Экран, Пульт & Фокус</span>
         </a>
       </nav>
 
@@ -53,6 +53,7 @@
           </div>
           <div class="device-quick-name" id="device-quick-name" data-i18n="conn.no_device">Проектор не найден</div>
           <div class="device-quick-ip" id="device-quick-serial" data-i18n="conn.connect_hint">Подключите USB или Wi-Fi</div>
+          <select id="device-selector" class="device-select" style="display: none;"></select>
         </div>
       </div>
     </aside>
@@ -66,7 +67,6 @@
           <span id="topbar-text" data-i18n="topbar.dashboard">Дашборд и телеметрия</span>
         </div>
         <div class="top-bar-actions">
-          <!-- Language Toggle Button -->
           <button class="btn btn-secondary lang-toggle-btn" id="btn-toggle-lang" title="Switch Language / Сменить язык">
             <span id="icon-btn-lang"></span>
             <span id="lang-indicator">RU</span>
@@ -84,11 +84,10 @@
 
       <!-- View 1: Dashboard -->
       <section class="content-view active" id="view-dashboard">
-        <!-- Hero Optimization Banner -->
         <div class="hero-banner">
           <div class="hero-content">
             <h2 data-i18n="hero.title">Оптимизация проектора в 1 клик</h2>
-            <p data-i18n="hero.desc">Ускорение анимаций в 2 раза, заморозка рекламного мусора, очистка кэшей и dexopt-компиляция медиа-приложений без риска для прошивки.</p>
+            <p data-i18n="hero.desc">Ускорение анимаций, безопасная заморозка мусора, ограничение фона (appops), отключение awlogd/kmsgd, ART speed-profile и сохранение настроек после перезагрузки.</p>
           </div>
           <div style="display: flex; gap: 8px; align-items: center;">
             <button class="btn btn-secondary" id="btn-dashboard-report" style="padding: 10px 16px; font-size: 13px;">
@@ -155,11 +154,48 @@
           </div>
         </div>
 
+        <!-- Health & Diagnostics Row -->
+        <div class="grid-cols-3">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title" data-i18n="diag.temp_title">Температура (CPU / GPU)</span>
+              <span id="icon-diag-temp"></span>
+            </div>
+            <div class="metric-value" id="diag-temp-val" style="font-size: 22px;">-- °C</div>
+            <div class="metric-meta">
+              <span id="diag-temp-meta">--</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title" data-i18n="diag.webview_title">Android System WebView</span>
+              <span id="diag-webview-badge" class="diag-badge diag-ok" style="display: none;">OK</span>
+            </div>
+            <div class="metric-value" id="diag-webview-val" style="font-size: 20px;">--</div>
+            <div class="metric-meta">
+              <span id="diag-webview-meta">--</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title" data-i18n="diag.ntp_title">Время и NTP</span>
+              <span id="icon-diag-ntp"></span>
+            </div>
+            <div class="metric-value" id="diag-ntp-val" style="font-size: 15px; line-height: 1.4;">--</div>
+            <div class="metric-meta" style="justify-content: space-between; margin-top: 8px;">
+              <span id="diag-ntp-meta">--</span>
+              <button class="btn btn-secondary" id="btn-fix-ntp" style="padding: 3px 8px; font-size: 11px;" data-i18n="diag.btn_fix_ntp">Починить NTP</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Quick System Settings Bar -->
-        <div class="card" style="margin-bottom: 20px;">
+        <div class="card" style="margin-bottom: 16px;">
           <div class="card-header">
             <span class="card-title" data-i18n="quick.title">Быстрые системные настройки проектора</span>
-            <span id="icon-quick-settings"></span>
+            <span id="diag-persist-badge" class="diag-badge diag-ok" style="display: none;">SYNC</span>
           </div>
           <div class="quick-settings-row">
             <button class="btn btn-secondary quick-intent-btn" id="btn-open-bluetooth">
@@ -174,6 +210,10 @@
               <span id="icon-btn-display"></span>
               <span data-i18n="quick.display">Дисплей и масштаб</span>
             </button>
+            <button class="btn btn-secondary quick-intent-btn" id="btn-open-keystone-dash">
+              <span id="icon-btn-keystone-dash"></span>
+              <span data-i18n="quick.keystone">Трапеция & Фокус</span>
+            </button>
           </div>
         </div>
 
@@ -182,7 +222,7 @@
           <div class="card-header">
             <span class="card-title" data-i18n="specs.title">Параметры подключенного оборудования</span>
           </div>
-          <div class="grid-cols-3" style="margin-bottom: 0;">
+          <div class="grid-cols-4" style="margin-bottom: 0;">
             <div>
               <div class="card-subtitle" data-i18n="specs.model">Модель устройства</div>
               <div style="font-weight: 600; font-size: 14px;" id="spec-model">--</div>
@@ -194,6 +234,10 @@
             <div>
               <div class="card-subtitle" data-i18n="specs.brand">Производитель / Бренд</div>
               <div style="font-weight: 600; font-size: 14px;" id="spec-brand">--</div>
+            </div>
+            <div>
+              <div class="card-subtitle" data-i18n="specs.storage_sched">eMMC & awlogd</div>
+              <div style="font-weight: 600; font-size: 13px;" id="spec-sched">--</div>
             </div>
           </div>
         </div>
@@ -210,7 +254,7 @@
             <button class="filter-btn" data-filter="third" data-i18n="debloater.filter_third">Пользовательские</button>
           </div>
           <div style="margin-left: auto; display: flex; gap: 8px;">
-            <button class="btn btn-secondary" id="btn-backup-all-apks" title="Сохранить установленные программы на ПК">
+            <button class="btn btn-secondary" id="btn-backup-all-apks" data-i18n-title="debloater.btn_backup_apks">
               <span id="icon-btn-backup"></span>
               <span data-i18n="debloater.btn_backup_apks">Бэкап всех APK</span>
             </button>
@@ -226,8 +270,59 @@
         </div>
       </section>
 
-      <!-- View 3: Turbo Optimizer -->
+      <!-- View 3: Turbo & Picture Tuning -->
       <section class="content-view" id="view-turbo">
+        <!-- Picture Quality Card (Brightness & Sharpness) -->
+        <div class="card" style="margin-bottom: 16px;">
+          <div class="card-header">
+            <span class="card-title" data-i18n="picture.title">Яркость и четкость картинки</span>
+            <span id="icon-turbo-picture"></span>
+          </div>
+          <p style="color: var(--text-secondary); margin-bottom: 14px;" data-i18n="picture.desc">
+            Сохраняет яркость подсветки, четкость (sharpness) и режим улучшения изображения в системных настройках с проверкой записи и автоприменением после перезагрузки (при наличии Magisk/init.d).
+          </p>
+          <div class="picture-grid">
+            <div class="slider-control">
+              <div class="slider-label-row">
+                <span data-i18n="picture.brightness">Яркость</span>
+                <span class="slider-val" id="brightness-val-label">50%</span>
+              </div>
+              <input type="range" class="range-slider" id="brightness-slider" min="0" max="100" value="50">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button class="btn btn-secondary pic-br-preset" data-val="40" style="padding: 3px 8px; font-size: 11px;">40%</button>
+                <button class="btn btn-secondary pic-br-preset" data-val="70" style="padding: 3px 8px; font-size: 11px;">70%</button>
+                <button class="btn btn-secondary pic-br-preset" data-val="100" style="padding: 3px 8px; font-size: 11px;">100%</button>
+              </div>
+            </div>
+
+            <div class="slider-control">
+              <div class="slider-label-row">
+                <span data-i18n="picture.sharpness">Четкость (Sharpness)</span>
+                <span class="slider-val" id="sharpness-val-label">50</span>
+              </div>
+              <input type="range" class="range-slider" id="sharpness-slider" min="0" max="100" value="50">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button class="btn btn-secondary pic-sh-preset" data-val="30" style="padding: 3px 8px; font-size: 11px;">30</button>
+                <button class="btn btn-secondary pic-sh-preset" data-val="50" style="padding: 3px 8px; font-size: 11px;">50</button>
+                <button class="btn btn-secondary pic-sh-preset" data-val="75" style="padding: 3px 8px; font-size: 11px;">75</button>
+                <button class="btn btn-secondary pic-sh-preset" data-val="95" style="padding: 3px 8px; font-size: 11px;">95</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <label style="font-size: 12px; color: var(--text-secondary);" data-i18n="picture.enhance_mode">Режим улучшения:</label>
+            <select id="picture-enhance-mode" class="focus-profile-select" style="padding: 6px 10px; font-size: 12px;">
+              <option value="0" data-i18n="picture.mode_0">0 — Выкл (Стандарт)</option>
+              <option value="1" data-i18n="picture.mode_1">1 — Мягкое улучшение</option>
+              <option value="2" data-i18n="picture.mode_2">2 — Высокая четкость</option>
+              <option value="3" data-i18n="picture.mode_3">3 — Динамический</option>
+            </select>
+            <button class="btn btn-primary" id="btn-apply-picture" style="margin-left: auto;" data-i18n="picture.btn_apply">Применить и сохранить</button>
+            <button class="btn btn-secondary" id="btn-reset-picture" data-i18n="picture.btn_reset">Сбросить</button>
+          </div>
+        </div>
+
         <div class="grid-cols-2">
           <!-- Animation Tuning -->
           <div class="card">
@@ -238,41 +333,42 @@
             <p style="color: var(--text-secondary); margin-bottom: 16px;" data-i18n="turbo.anim_desc">
               По умолчанию Android использует медленные анимации переходов (1.0x). Ускорение делает проектор субъективно в 2-3 раза быстрее.
             </p>
-            <div style="display: flex; gap: 8px;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button class="btn btn-secondary anim-btn" data-scale="0" data-i18n="turbo.anim_0">0x (Отключить)</button>
               <button class="btn btn-primary anim-btn" data-scale="0.5" data-i18n="turbo.anim_05">0.5x (Рекомендуется)</button>
               <button class="btn btn-secondary anim-btn" data-scale="1.0" data-i18n="turbo.anim_1">1.0x (Стандарт)</button>
             </div>
           </div>
 
-          <!-- Dex2oat Speed Compile -->
+          <!-- ART speed-profile Compile -->
           <div class="card">
             <div class="card-header">
-              <span class="card-title" data-i18n="turbo.dex_title">AOT Speed-компиляция приложений</span>
+              <span class="card-title" data-i18n="turbo.dex_title">ART speed-profile компиляция</span>
               <span id="icon-turbo-cpu"></span>
             </div>
             <p style="color: var(--text-secondary); margin-bottom: 16px;" data-i18n="turbo.dex_desc">
-              Компилирует байт-код популярных медиа-приложений в нативный машинный код чипсета. Полностью устраняет задержки запуска и дропы кадров.
+              Компилирует активный лаунчер и установленные приложения в режиме speed-profile (быстро и без переполнения eMMC).
             </p>
             <button class="btn btn-secondary" id="btn-compile-apps">
-              <span data-i18n="turbo.btn_dex">Скомпилировать плееры и лаунчер</span>
+              <span data-i18n="turbo.btn_dex">Скомпилировать лаунчер и приложения</span>
             </button>
           </div>
         </div>
 
         <!-- Display Density (DPI) Tuning Card -->
-        <div class="card" style="margin-top: 20px;">
+        <div class="card" style="margin-top: 16px;">
           <div class="card-header">
             <span class="card-title" data-i18n="turbo.density_title">Плотность экрана (DPI)</span>
             <span id="icon-turbo-density"></span>
           </div>
           <p style="color: var(--text-secondary); margin-bottom: 14px;" data-i18n="turbo.density_desc">
-            Настройка плотности интерфейса. Меньший DPI делает интерфейс четче и компактнее, вмещая больше плиток приложений, как на премиальных ТВ-боксах.
+            Настройка плотности интерфейса. На 720p обычно оптимально ~213 DPI, на 1080p — 240–280 DPI.
           </p>
           <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px;">
             <span style="font-weight: 600; font-size: 13px;" id="current-density-label">Текущая плотность: -- DPI</span>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
+            <button class="btn btn-secondary density-preset-btn" data-density="213">213 (720p)</button>
             <button class="btn btn-secondary density-preset-btn" data-density="240" data-i18n="turbo.density_compact">240 (Компактный)</button>
             <button class="btn btn-primary density-preset-btn" data-density="280" data-i18n="turbo.density_balanced">280 (Рекомендуется)</button>
             <button class="btn btn-secondary density-preset-btn" data-density="320" data-i18n="turbo.density_standard">320 (Стандартный)</button>
@@ -284,18 +380,32 @@
           </div>
         </div>
 
-        <!-- Cache & Junk cleaner -->
-        <div class="card" style="margin-top: 20px;">
-          <div class="card-header">
-            <span class="card-title" data-i18n="turbo.cache_title">Глубокая очистка временных логов и кэшей</span>
-            <span id="icon-turbo-trash"></span>
+        <!-- Cache, Logs & Background Apps -->
+        <div class="grid-cols-2" style="margin-top: 16px;">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title" data-i18n="turbo.cache_title">Очистка кэшей и логов Allwinner</span>
+              <span id="icon-turbo-trash"></span>
+            </div>
+            <p style="color: var(--text-secondary); margin-bottom: 16px;" data-i18n="turbo.cache_desc">
+              Отключает постоянное логирование awlogd/kmsgd, удаляет /data/media/awlog/* и выполняет тримминг кэша.
+            </p>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-secondary" id="btn-clean-cache" data-i18n="turbo.btn_cache">Очистить кэш и логи</button>
+              <button class="btn btn-secondary" id="btn-disable-awlog" data-i18n="turbo.btn_disable_awlog">Выключить awlogd/kmsgd</button>
+            </div>
           </div>
-          <p style="color: var(--text-secondary); margin-bottom: 16px;" data-i18n="turbo.cache_desc">
-            Удаляет мусорные журналы крашей `/sdcard/Documents/log/*` и производит системную команду очистки тримминга кэша до 1000 МБ.
-          </p>
-          <button class="btn btn-secondary" id="btn-clean-cache">
-            <span data-i18n="turbo.btn_cache">Очистить кэш и мусорные логи</span>
-          </button>
+
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title" data-i18n="turbo.bg_title">Фоновая активность (appops)</span>
+              <span id="icon-turbo-bg"></span>
+            </div>
+            <p style="color: var(--text-secondary); margin-bottom: 16px;" data-i18n="turbo.bg_desc">
+              Запрещает сторонним приложениям (кинотеатры, ТВ) висеть в ОЗУ после закрытия — экономит 150–350 МБ без удаления.
+            </p>
+            <button class="btn btn-secondary" id="btn-restrict-bg-all" data-i18n="turbo.btn_restrict_bg">Ограничить фон сторонних приложений</button>
+          </div>
         </div>
       </section>
 
@@ -304,10 +414,9 @@
         <div class="apps-grid" id="apps-container"></div>
       </section>
 
-      <!-- View 5: Live Remote & Screen Mirror -->
+      <!-- View 5: Live Remote, Screen Mirror & Focus -->
       <section class="content-view" id="view-remote">
         <div class="remote-layout">
-          <!-- Screen Mirror Box -->
           <div class="screen-mirror-box">
             <div class="screen-mirror-header">
               <span style="font-size: 12px; font-weight: 600;" data-i18n="remote.mirror_title">Экран проектора в реальном времени</span>
@@ -326,33 +435,57 @@
             </div>
           </div>
 
-          <!-- Tactile Remote Controller -->
           <div class="remote-panel">
-            <div style="display: flex; justify-content: space-between; width: 100%;">
+            <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
               <span style="font-size: 12px; font-weight: 600;" data-i18n="remote.panel_title">Пульт управления</span>
-              <button class="remote-round-btn remote-power-btn" id="btn-remote-power" title="Питание">
+              <button class="remote-round-btn remote-power-btn" id="btn-remote-power" data-i18n-title="remote.power">
                 <span id="icon-remote-power"></span>
               </button>
             </div>
 
-            <!-- D-Pad -->
             <div class="dpad-container">
-              <button class="dpad-btn dpad-up" id="btn-dpad-up" title="Вверх"></button>
-              <button class="dpad-btn dpad-left" id="btn-dpad-left" title="Влево"></button>
+              <button class="dpad-btn dpad-up" id="btn-dpad-up" title="Up"></button>
+              <button class="dpad-btn dpad-left" id="btn-dpad-left" title="Left"></button>
               <button class="dpad-ok" id="btn-dpad-ok">OK</button>
-              <button class="dpad-btn dpad-right" id="btn-dpad-right" title="Вправо"></button>
-              <button class="dpad-btn dpad-down" id="btn-dpad-down" title="Вниз"></button>
+              <button class="dpad-btn dpad-right" id="btn-dpad-right" title="Right"></button>
+              <button class="dpad-btn dpad-down" id="btn-dpad-down" title="Down"></button>
             </div>
 
-            <!-- Navigation Buttons -->
             <div class="remote-actions-row">
-              <button class="remote-round-btn" id="btn-remote-back" title="Назад"></button>
-              <button class="remote-round-btn" id="btn-remote-home" title="Домой"></button>
-              <button class="remote-round-btn" id="btn-remote-volup" title="Громкость +">Vol+</button>
-              <button class="remote-round-btn" id="btn-remote-voldn" title="Громкость -">Vol-</button>
+              <button class="remote-round-btn" id="btn-remote-back" title="Back"></button>
+              <button class="remote-round-btn" id="btn-remote-home" title="Home"></button>
+              <button class="remote-round-btn" id="btn-remote-volup" title="Vol+">Vol+</button>
+              <button class="remote-round-btn" id="btn-remote-voldn" title="Vol-">Vol-</button>
             </div>
 
-            <!-- Quick Text Input -->
+            <!-- Optics & Focus Controls -->
+            <div class="focus-panel">
+              <div class="focus-header-row">
+                <span data-i18n="remote.focus_title">Оптика & Фокус</span>
+                <select id="focus-profile-select" class="focus-profile-select" data-i18n-title="remote.focus_profile">
+                  <option value="auto" data-i18n="remote.focus_auto">Auto / Standard</option>
+                  <option value="allwinner" data-i18n="remote.focus_allwinner">Allwinner (F1/F2)</option>
+                  <option value="amlogic" data-i18n="remote.focus_amlogic">Amlogic (251/252)</option>
+                  <option value="page" data-i18n="remote.focus_page">PageUp / PageDn</option>
+                </select>
+              </div>
+              <div class="focus-controls-row">
+                <button class="btn btn-secondary" id="btn-remote-focus-out" style="justify-content: center; padding: 6px;">
+                  <span id="icon-focus-minus"></span>
+                  <span data-i18n="remote.focus_out">Фокус −</span>
+                </button>
+                <button class="btn btn-primary" id="btn-remote-autofocus" style="justify-content: center; padding: 6px;">
+                  <span id="icon-focus-auto"></span>
+                  <span data-i18n="remote.btn_autofocus">Автофокус</span>
+                </button>
+                <button class="btn btn-secondary" id="btn-remote-focus-in" style="justify-content: center; padding: 6px;">
+                  <span id="icon-focus-plus"></span>
+                  <span data-i18n="remote.focus_in">Фокус +</span>
+                </button>
+              </div>
+              <button class="btn btn-secondary" id="btn-remote-keystone" style="width: 100%; justify-content: center; font-size: 11px; padding: 5px;" data-i18n="remote.btn_keystone">Меню трапеции и фокуса</button>
+            </div>
+
             <div class="text-input-row">
               <input type="text" class="search-input" id="remote-text-input" data-i18n-ph="remote.text_ph" placeholder="Ввести текст на проекторе..." style="flex: 1;">
               <button class="btn btn-secondary" id="btn-send-text" data-i18n="remote.btn_send">Ввод</button>
@@ -363,7 +496,7 @@
     </main>
   </div>
 
-  <!-- Wi-Fi Connect Modal with Auto-Discovery -->
+  <!-- Wi-Fi Connect Modal -->
   <div class="modal-overlay" id="wifi-modal">
     <div class="modal-card">
       <div class="modal-header">
@@ -372,28 +505,27 @@
       </div>
       <div class="modal-body">
         <p style="color: var(--text-secondary); font-size: 12px; margin-bottom: 14px;" data-i18n="modal.wifi_desc">
-          Убедитесь, что проектор и компьютер находятся в одной Wi-Fi сети, и на проекторе включена «Отладка по USB / Сети» в настройках разработчика.
+          Убедитесь, что проектор и компьютер находятся в одной Wi-Fi сети.
         </p>
 
-        <!-- Auto-Discovery Card -->
         <div class="discovery-card" style="margin-bottom: 14px; padding: 12px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-md);">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span style="font-size: 12px; font-weight: 600;">Автопоиск в локальной сети</span>
+            <span style="font-size: 12px; font-weight: 600;" data-i18n="modal.wifi_auto_title">Автопоиск в локальной сети</span>
             <button class="btn btn-secondary" id="btn-scan-network" style="font-size: 11px; padding: 5px 10px;">
               <span id="icon-btn-scan"></span>
-              <span id="scan-btn-text" data-i18n="modal.wifi_scan_btn">🔍 Найти проектор в сети</span>
+              <span id="scan-btn-text" data-i18n="modal.wifi_scan_btn">Найти проектор в сети</span>
             </button>
           </div>
           <div id="scan-progress-box" style="display: none; margin-top: 10px;">
             <div class="progress-bar-container" style="height: 4px; margin-bottom: 4px;">
               <div class="progress-bar-fill" id="scan-progress-bar" style="width: 0%;"></div>
             </div>
-            <div style="font-size: 11px; color: var(--text-muted);" id="scan-progress-text">Сканирование подсети...</div>
+            <div style="font-size: 11px; color: var(--text-muted);" id="scan-progress-text">...</div>
           </div>
           <div id="scan-results-box" style="display: none; margin-top: 10px; max-height: 120px; overflow-y: auto;"></div>
         </div>
 
-        <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 6px;">Ручной ввод IP-адреса проектора:</div>
+        <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 6px;" data-i18n="modal.wifi_manual">Ручной ввод IP-адреса проектора:</div>
         <div style="display: flex; gap: 8px;">
           <input type="text" class="search-input" id="wifi-ip-input" data-i18n-ph="modal.wifi_ip_ph" placeholder="Например: 192.168.1.145" style="flex: 1;">
           <input type="text" class="search-input" id="wifi-port-input" value="5555" style="width: 70px;">
@@ -424,7 +556,7 @@
           <div style="color: var(--accent-green);" id="icon-results-check"></div>
           <div>
             <div style="font-weight: 700; font-size: 15px;" data-i18n="results.heading">Турбо-оптимизация завершена!</div>
-            <div style="font-size: 12px; color: var(--text-secondary);" id="results-ram-freed">Освобождено памяти: --</div>
+            <div style="font-size: 12px; color: var(--text-secondary);" id="results-ram-freed">--</div>
           </div>
         </div>
         <div id="results-steps-list" style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-ink); margin-bottom: 14px;"></div>
@@ -438,6 +570,26 @@
       </div>
     </div>
   </div>
+
+  <!-- Custom Confirm Modal -->
+  <div class="modal-overlay" id="confirm-modal">
+    <div class="modal-card" style="max-width: 420px;">
+      <div class="modal-header">
+        <h3 style="font-size: 14px; font-weight: 600;" id="confirm-modal-title" data-i18n="common.confirm_title">Подтверждение</h3>
+        <button class="btn-icon-xs" id="btn-confirm-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-modal-message" style="font-size: 13px; color: var(--text-ink); line-height: 1.5;"></p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btn-confirm-cancel" data-i18n="common.cancel">Отмена</button>
+        <button class="btn btn-primary" id="btn-confirm-ok" data-i18n="common.ok">Подтвердить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-container" id="toast-container"></div>
 
   <script type="module" src="./src/renderer/app.js"></script>
 </body>

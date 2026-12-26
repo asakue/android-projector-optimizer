@@ -36,7 +36,7 @@
     "name": "JM Stock Launcher",
     "category": "launcher",
     "risk": "caution",
-    "description": "Стоковый лаунчер с китайской рекламой. Отключайте ТОЛЬКО после установки альтернативного (FLauncher / Projector Launcher).",
+    "description": "Стоковый лаунчер с китайской рекламой. Отключайте ТОЛЬКО после установки альтернативного (FLauncher / Projectivy).",
     "recommended": false
   },
   {
@@ -102,6 +102,86 @@
     "risk": "safe",
     "description": "Служба сбора статистики просмотров и кликов.",
     "recommended": true
+  },
+  {
+    "id": "com.google.android.tvrecommendations",
+    "name": "Android TV Recommendations",
+    "category": "telemetry",
+    "risk": "safe",
+    "description": "Полки рекомендаций на главном экране Android TV. Забирает ~30-60 МБ ОЗУ и постоянно опрашивает сеть.",
+    "recommended": true
+  },
+  {
+    "id": "com.google.android.leanbacklauncher.recommendations",
+    "name": "Leanback Recommendations",
+    "category": "telemetry",
+    "risk": "safe",
+    "description": "Устаревшая служба рекомендаций Android TV / Leanback.",
+    "recommended": true
+  },
+  {
+    "id": "com.softwinner.awlogsettings",
+    "name": "Allwinner Debug Log Settings",
+    "category": "telemetry",
+    "risk": "safe",
+    "description": "Интерфейс постоянного логирования Allwinner (awlogd/kmsgd), нагружающий CPU и eMMC.",
+    "recommended": true
+  },
+  {
+    "id": "com.android.app.cus.aging",
+    "name": "Factory Aging Test",
+    "category": "bloatware",
+    "risk": "safe",
+    "description": "Заводское приложение стресс-теста (aging test), не нужно при обычной работе.",
+    "recommended": true
+  },
+  {
+    "id": "com.yxt.memoryclean",
+    "name": "Stock Memory Cleaner",
+    "category": "bloatware",
+    "risk": "safe",
+    "description": "Стоковая псевдо-чистилка ОЗУ, вызывающая повторный запуск фоновых процессов и фризы.",
+    "recommended": true
+  },
+  {
+    "id": "com.google.android.backdrop",
+    "name": "Google Backdrop Screensaver",
+    "category": "bloatware",
+    "risk": "safe",
+    "description": "Фоновая заставка с загрузкой картинок из сети.",
+    "recommended": true
+  },
+  {
+    "id": "com.codingbuffalo.aerialdream",
+    "name": "Aerial Dream Video Screensaver",
+    "category": "bloatware",
+    "risk": "safe",
+    "description": "Тяжелая видео-заставка, потребляющая трафик и память.",
+    "recommended": true
+  },
+  {
+    "id": "com.ugoos.suggestions",
+    "name": "Firmware Suggestions",
+    "category": "adware",
+    "risk": "safe",
+    "description": "Фоновая служба рекомендаций и подсказок сторонних прошивок.",
+    "recommended": true
+  },
+  {
+    "id": "com.waterdaaan.cpufloat",
+    "name": "CPU Float Monitor",
+    "category": "bloatware",
+    "risk": "caution",
+    "description": "Утилита оверлея загрузки CPU. Можно отключить, если не используется для диагностики.",
+    "recommended": false
+  },
+  {
+    "id": "name.boyle.chris.keytest",
+    "name": "KeyTest Utility",
+    "category": "bloatware",
+    "risk": "caution",
+    "description": "Утилита проверки кнопок пульта. Безопасна для отключения при обычном использовании.",
+    "recommended": false
   },
   {
     "id": "com.android.vending",
