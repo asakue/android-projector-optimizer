@@ -1,6 +1,6 @@
 {
   "name": "android-projector-optimizer",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Android Projector Optimizer - Desktop utility for optimizing, debloating, and tuning Android projectors and TV boxes",
   "main": "src/main/main.cjs",
   "scripts": {

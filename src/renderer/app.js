@@ -55,7 +55,13 @@ function showConfirm(message, title = null) {
     const onOk = () => cleanup(true);
     const onCancel = () => cleanup(false);
     const onBackdrop = (e) => { if (e.target === modal) cleanup(false); };
-    const onKey = (e) => { if (e.key === 'Escape') cleanup(false); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cleanup(false);
+      }
+    };
 
     okBtn.addEventListener('click', onOk);
     cancelBtn.addEventListener('click', onCancel);
@@ -71,6 +77,69 @@ function setButtonLabel(btn, text) {
   label.textContent = text;
 }
 
+async function withButtonLoading(btn, fn) {
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function resetDeviceUI() {
+  state.deviceInfo = null;
+  state.memoryStats = null;
+  state.storageStats = null;
+  state.displayDensity = null;
+  state.thermals = null;
+  state.webview = null;
+  state.ntp = null;
+  state.picture = null;
+  state.optics = null;
+  state.persistence = null;
+  state.awlog = null;
+  state.dynamicProtected = [];
+  state.homePackage = null;
+  state.packages = [];
+
+  const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setText('kpi-ram-val', '-- / -- MB');
+  setText('kpi-ram-free', t('kpi.ram_free', { free: '--' }));
+  setText('kpi-storage-val', '-- / --');
+  setText('kpi-storage-free', t('kpi.storage_free', { free: '--' }));
+  setText('diag-temp-val', '-- °C');
+  setText('diag-temp-meta', '--');
+  setText('kpi-bloat-val', '--');
+  setText('kpi-bloat-meta', t('kpi.packages_found', { count: '--' }));
+  setText('debloat-badge', '0');
+  setText('spec-model', '--');
+  setText('spec-brand', '--');
+  setText('kpi-soc-val', '--');
+  setText('spec-android', '--');
+  setText('kpi-res-val', '--');
+  setText('diag-webview-val', '--');
+  setText('diag-webview-meta', '');
+  setText('diag-ntp-val', '--');
+  setText('diag-ntp-meta', '');
+  setText('spec-sched', '--');
+  setText('current-density-label', '-- DPI');
+
+  const ramBar = document.getElementById('ram-progress');
+  if (ramBar) { ramBar.style.width = '0%'; ramBar.className = 'progress-bar-fill'; }
+  const stBar = document.getElementById('storage-progress');
+  if (stBar) stBar.style.width = '0%';
+  const tempEl = document.getElementById('diag-temp-val');
+  if (tempEl) tempEl.style.color = '';
+
+  ['diag-webview-badge', 'diag-persist-badge', 'picture-backend-badge', 'motor-step-badge'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+
+  renderDebloaterPackages();
+}
+
 const state = {
   currentDevice: null,
   preferredSerial: null,
@@ -83,6 +152,7 @@ const state = {
   webview: null,
   ntp: null,
   picture: null,
+  optics: null,
   persistence: null,
   awlog: null,
   dynamicProtected: [],
@@ -206,12 +276,14 @@ async function refreshDevices() {
   const serialEl = document.getElementById('device-quick-serial');
 
   if (!devices || devices.length === 0) {
+    const hadDevice = Boolean(state.currentDevice);
     state.currentDevice = null;
     dot.className = 'status-dot';
     statusText.textContent = t('conn.disconnected');
     nameEl.textContent = t('conn.no_device');
     serialEl.textContent = t('conn.connect_hint');
     updateDeviceSelector([]);
+    if (hadDevice) resetDeviceUI();
     return;
   }
 
@@ -445,6 +517,7 @@ async function loadDeviceDetails() {
       state.webview = snap.webview;
       state.ntp = snap.ntp;
       state.picture = snap.picture;
+      state.optics = snap.optics;
       state.persistence = snap.persistence;
       state.awlog = snap.awlog;
       state.dynamicProtected = snap.dynamicProtected || [];
@@ -499,7 +572,7 @@ function updateDebloatCounters() {
 function renderDebloaterPackages() {
   const container = document.getElementById('packages-container');
   if (!state.packages || state.packages.length === 0) {
-    container.innerHTML = `<div style="text-align: center; padding: 40px; color: var(--text-muted);">${escapeHtml(t('debloater.empty_hint'))}</div>`;
+    container.innerHTML = `<div class="empty-state">${escapeHtml(t('debloater.empty_hint'))}</div>`;
     return;
   }
 
@@ -518,7 +591,7 @@ function renderDebloaterPackages() {
   });
 
   if (filtered.length === 0) {
-    container.innerHTML = `<div style="text-align: center; padding: 40px; color: var(--text-muted);">${escapeHtml(t('common.nothing_found'))}</div>`;
+    container.innerHTML = `<div class="empty-state">${escapeHtml(t('common.nothing_found'))}</div>`;
     return;
   }
 
@@ -527,7 +600,7 @@ function renderDebloaterPackages() {
     let badgeText = t('debloater.badge_safe');
 
     if (pkg.isProtected) {
-      badgeClass = 'badge-safe';
+      badgeClass = 'badge-protected';
       badgeText = t('debloater.badge_protected');
     } else if (pkg.isDisabled) {
       badgeClass = 'badge-disabled';
@@ -538,7 +611,7 @@ function renderDebloaterPackages() {
     }
 
     const actionText = pkg.isDisabled ? t('debloater.btn_restore') : t('debloater.btn_freeze');
-    const isActionDisabled = pkg.isProtected ? 'disabled style="opacity: 0.4; cursor: not-allowed;"' : '';
+    const isActionDisabled = pkg.isProtected ? 'disabled' : '';
     const bgLabel = pkg.isBgRestricted ? t('debloater.btn_bg_allow') : t('debloater.btn_bg_limit');
 
     return `
@@ -547,25 +620,25 @@ function renderDebloaterPackages() {
           <div class="package-name-row">
             <span class="package-title">${escapeHtml(pkg.name || pkg.id)}</span>
             <span class="badge ${badgeClass}">${escapeHtml(badgeText)}</span>
-            ${pkg.recommended ? `<span class="badge badge-caution">${escapeHtml(t('debloater.badge_junk'))}</span>` : ''}
+            ${pkg.recommended && !pkg.isDisabled ? `<span class="badge badge-caution">${escapeHtml(t('debloater.badge_junk'))}</span>` : ''}
             ${pkg.isBgRestricted ? `<span class="badge badge-disabled">${escapeHtml(t('debloater.badge_bg_off'))}</span>` : ''}
           </div>
           <span class="package-id">${escapeHtml(pkg.id)}</span>
           <span class="package-desc">${escapeHtml(pkg.description || '')}</span>
         </div>
-        <div style="display: flex; gap: 6px;">
+        <div class="package-actions">
           ${pkg.isThirdParty && !pkg.isProtected ? `
-            <button class="btn btn-secondary btn-bg-toggle" data-pkg="${escapeHtml(pkg.id)}" data-restrict="${!pkg.isBgRestricted}" style="padding: 5px 8px; font-size: 11px;">
+            <button type="button" class="btn btn-secondary btn-xs btn-bg-toggle" data-pkg="${escapeHtml(pkg.id)}" data-restrict="${!pkg.isBgRestricted}">
               ${escapeHtml(bgLabel)}
             </button>
           ` : ''}
           ${pkg.isThirdParty ? `
-            <button class="btn btn-secondary btn-export-single-apk" data-pkg="${escapeHtml(pkg.id)}" title="${escapeHtml(t('debloater.btn_export'))}">
+            <button type="button" class="btn btn-secondary btn-xs btn-export-single-apk" data-pkg="${escapeHtml(pkg.id)}" title="${escapeHtml(t('debloater.btn_export'))}">
               ${Icons.archive()}
               <span>APK</span>
             </button>
           ` : ''}
-          <button class="btn btn-secondary btn-toggle-pkg" data-pkg="${escapeHtml(pkg.id)}" data-enable="${pkg.isDisabled}" ${isActionDisabled}>
+          <button type="button" class="btn btn-secondary btn-xs btn-toggle-pkg" data-pkg="${escapeHtml(pkg.id)}" data-enable="${pkg.isDisabled}" ${isActionDisabled}>
             ${escapeHtml(actionText)}
           </button>
         </div>
@@ -754,7 +827,7 @@ function generateMarkdownReport() {
   const disabledPkgs = (state.packages || []).filter(p => p.isDisabled);
   const bgPkgs = (state.packages || []).filter(p => p.isBgRestricted);
 
-  return `# Android Projector Optimizer v1.2.3 — Report
+  return `# Android Projector Optimizer v1.2.4 — Report
 
 **Date:** ${dateStr}
 **Model:** ${dev.model || 'Unknown'} (${dev.brand || ''} / ${dev.manufacturer || ''})
@@ -807,6 +880,20 @@ function setupNavigation() {
       if (viewName === 'remote') captureProjectorScreen();
     });
   });
+
+  // Sub-tabs inside Tuning view
+  const subtabBtns = document.querySelectorAll('.subtab-btn');
+  const subtabPanels = document.querySelectorAll('.subtab-panel');
+  subtabBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.subtab;
+      subtabBtns.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      subtabPanels.forEach(p => p.classList.remove('active'));
+      const panel = document.getElementById(`subtab-${target}`);
+      if (panel) panel.classList.add('active');
+    });
+  });
 }
 
 function getFocusProfile() {
@@ -834,6 +921,18 @@ function setupEvents() {
         densityLabel.textContent = t('turbo.density_current', { val: state.displayDensity.current }) +
           (state.displayDensity.isCustom ? ` (${state.displayDensity.physical})` : '');
       }
+    }
+    if (state.thermals || state.webview || state.ntp || state.picture || state.optics) {
+      updateDiagnosticsUI({
+        info: state.deviceInfo,
+        thermals: state.thermals,
+        webview: state.webview,
+        ntp: state.ntp,
+        picture: state.picture,
+        optics: state.optics,
+        persistence: state.persistence,
+        awlog: state.awlog
+      });
     }
     renderDebloaterPackages();
     loadAppsCatalog();
@@ -992,18 +1091,20 @@ function setupEvents() {
   document.getElementById('btn-save-report-modal').addEventListener('click', handleExportReport);
 
   // Quick NTP Fix
-  document.getElementById('btn-fix-ntp').addEventListener('click', async () => {
+  document.getElementById('btn-fix-ntp').addEventListener('click', (e) => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') {
       showToast(t('common.connect_first'), 'warning');
       return;
     }
-    const res = await window.electronAPI.configureNtp(state.currentDevice.serial, { ntpServer: 'ntp.msk-ix.ru' });
-    if (res.success) {
-      showToast(`NTP -> ntp.msk-ix.ru${res.verified ? ' (verified)' : ''}`, 'success');
-      await loadDeviceDetails();
-    } else {
-      showToast(res.error || t('common.error'), 'error');
-    }
+    withButtonLoading(e.currentTarget, async () => {
+      const res = await window.electronAPI.configureNtp(state.currentDevice.serial, { ntpServer: 'ntp.msk-ix.ru' });
+      if (res.success) {
+        showToast(`NTP -> ntp.msk-ix.ru${res.verified ? ' (verified)' : ''}`, 'success');
+        await loadDeviceDetails();
+      } else {
+        showToast(res.error || t('common.error'), 'error');
+      }
+    });
   });
 
   // Quick settings intents
@@ -1070,44 +1171,51 @@ function setupEvents() {
     });
   });
 
-  document.getElementById('btn-apply-picture').addEventListener('click', async () => {
+  document.getElementById('btn-apply-picture').addEventListener('click', (e) => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') {
       showToast(t('common.connect_first'), 'warning');
       return;
     }
-    const payload = {
-      brightness: parseInt(brSlider.value, 10),
-      enhanceMode: parseInt(enhSel.value, 10)
-    };
-    if (!shSlider.disabled) payload.sharpness = parseInt(shSlider.value, 10);
-    if (ctSlider && !ctSlider.disabled) payload.contrast = parseInt(ctSlider.value, 10);
-    if (satSlider && !satSlider.disabled) payload.saturation = parseInt(satSlider.value, 10);
+    withButtonLoading(e.currentTarget, async () => {
+      const payload = {
+        brightness: parseInt(brSlider.value, 10),
+        enhanceMode: parseInt(enhSel.value, 10)
+      };
+      if (!shSlider.disabled) payload.sharpness = parseInt(shSlider.value, 10);
+      if (ctSlider && !ctSlider.disabled) payload.contrast = parseInt(ctSlider.value, 10);
+      if (satSlider && !satSlider.disabled) payload.saturation = parseInt(satSlider.value, 10);
 
-    const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
-    if (res.success) {
-      state.picture = res.actual;
-      showToast(`${res.message} [${res.persistMethod || 'sync'}]`, res.verified ? 'success' : 'warning', 4500);
-    } else {
-      showToast(res.error || t('common.error'), 'error');
-    }
+      const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
+      if (res.success) {
+        state.picture = res.actual;
+        showToast(`${res.message} [${res.persistMethod || 'sync'}]`, res.verified ? 'success' : 'warning', 4500);
+      } else {
+        showToast(res.error || t('common.error'), 'error');
+      }
+    });
   });
 
-  document.getElementById('btn-reset-picture').addEventListener('click', async () => {
-    if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-    brSlider.value = '50'; brLabel.textContent = '50%';
-    if (!shSlider.disabled) { shSlider.value = '50'; shLabel.textContent = '50'; }
-    if (ctSlider && !ctSlider.disabled) { ctSlider.value = '50'; ctLabel.textContent = '50'; }
-    if (satSlider && !satSlider.disabled) { satSlider.value = '50'; satLabel.textContent = '50'; }
-    enhSel.value = '0';
-    const payload = { brightness: 50, enhanceMode: 0 };
-    if (!shSlider.disabled) payload.sharpness = 50;
-    if (ctSlider && !ctSlider.disabled) payload.contrast = 50;
-    if (satSlider && !satSlider.disabled) payload.saturation = 50;
-    const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
-    if (res.success) {
-      state.picture = res.actual;
-      showToast(res.message, res.verified ? 'success' : 'warning');
+  document.getElementById('btn-reset-picture').addEventListener('click', (e) => {
+    if (!state.currentDevice || state.currentDevice.state !== 'device') {
+      showToast(t('common.connect_first'), 'warning');
+      return;
     }
+    withButtonLoading(e.currentTarget, async () => {
+      brSlider.value = '50'; brLabel.textContent = '50%';
+      if (!shSlider.disabled) { shSlider.value = '50'; shLabel.textContent = '50'; }
+      if (ctSlider && !ctSlider.disabled) { ctSlider.value = '50'; ctLabel.textContent = '50'; }
+      if (satSlider && !satSlider.disabled) { satSlider.value = '50'; satLabel.textContent = '50'; }
+      enhSel.value = '0';
+      const payload = { brightness: 50, enhanceMode: 0 };
+      if (!shSlider.disabled) payload.sharpness = 50;
+      if (ctSlider && !ctSlider.disabled) payload.contrast = 50;
+      if (satSlider && !satSlider.disabled) payload.saturation = 50;
+      const res = await window.electronAPI.setPictureSettings(state.currentDevice.serial, payload);
+      if (res.success) {
+        state.picture = res.actual;
+        showToast(res.message, res.verified ? 'success' : 'warning');
+      }
+    });
   });
 
   // Display Density (DPI)
@@ -1177,23 +1285,36 @@ function setupEvents() {
   });
 
   // Cache / Allwinner log purge
-  document.getElementById('btn-clean-cache').addEventListener('click', async () => {
-    if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-    await window.electronAPI.cleanCache(state.currentDevice.serial);
-    await loadDeviceDetails();
-    showToast('Cache & logs cleaned!', 'success');
+  document.getElementById('btn-clean-cache').addEventListener('click', (e) => {
+    if (!state.currentDevice || state.currentDevice.state !== 'device') {
+      showToast(t('common.connect_first'), 'warning');
+      return;
+    }
+    withButtonLoading(e.currentTarget, async () => {
+      await window.electronAPI.cleanCache(state.currentDevice.serial);
+      await loadDeviceDetails();
+      showToast('Cache & logs cleaned!', 'success');
+    });
   });
 
-  document.getElementById('btn-disable-awlog').addEventListener('click', async () => {
-    if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-    const res = await window.electronAPI.disableAwlog(state.currentDevice.serial);
-    await loadDeviceDetails();
-    showToast(res.success ? 'awlogd / kmsgd disabled!' : t('common.error'), res.success ? 'success' : 'error');
+  document.getElementById('btn-disable-awlog').addEventListener('click', (e) => {
+    if (!state.currentDevice || state.currentDevice.state !== 'device') {
+      showToast(t('common.connect_first'), 'warning');
+      return;
+    }
+    withButtonLoading(e.currentTarget, async () => {
+      const res = await window.electronAPI.disableAwlog(state.currentDevice.serial);
+      await loadDeviceDetails();
+      showToast(res.success ? 'awlogd / kmsgd disabled!' : t('common.error'), res.success ? 'success' : 'error');
+    });
   });
 
   // Restrict background apps (appops)
-  document.getElementById('btn-restrict-bg-all').addEventListener('click', async () => {
-    if (!state.currentDevice || state.currentDevice.state !== 'device') return;
+  document.getElementById('btn-restrict-bg-all').addEventListener('click', (e) => {
+    if (!state.currentDevice || state.currentDevice.state !== 'device') {
+      showToast(t('common.connect_first'), 'warning');
+      return;
+    }
     const targets = state.packages
       .filter(p => p.isThirdParty && !p.isDisabled && !p.isProtected)
       .map(p => p.id);
@@ -1201,13 +1322,15 @@ function setupEvents() {
       showToast(t('common.nothing_found'), 'warning');
       return;
     }
-    const res = await window.electronAPI.batchRestrictBg(state.currentDevice.serial, targets);
-    if (res.success) {
-      showToast(`appops background restricted: ${res.count}`, 'success');
-      await loadDeviceDetails();
-    } else {
-      showToast(t('common.error'), 'error');
-    }
+    withButtonLoading(e.currentTarget, async () => {
+      const res = await window.electronAPI.batchRestrictBg(state.currentDevice.serial, targets);
+      if (res.success) {
+        showToast(`appops background restricted: ${res.count}`, 'success');
+        await loadDeviceDetails();
+      } else {
+        showToast(t('common.error'), 'error');
+      }
+    });
   });
 
   // Reboot
@@ -1302,14 +1425,40 @@ function setupEvents() {
   });
 
   // Wi-Fi Modal
+  const wifiModal = document.getElementById('wifi-modal');
+  const resultsModal = document.getElementById('results-modal');
+
   document.getElementById('btn-open-wifi-modal').addEventListener('click', () => {
-    document.getElementById('wifi-modal').classList.add('active');
+    wifiModal.classList.add('active');
   });
   document.getElementById('btn-close-wifi-modal').addEventListener('click', () => {
-    document.getElementById('wifi-modal').classList.remove('active');
+    wifiModal.classList.remove('active');
   });
   document.getElementById('btn-cancel-wifi').addEventListener('click', () => {
-    document.getElementById('wifi-modal').classList.remove('active');
+    wifiModal.classList.remove('active');
+  });
+  wifiModal.addEventListener('click', (e) => {
+    if (e.target === wifiModal) wifiModal.classList.remove('active');
+  });
+  resultsModal.addEventListener('click', (e) => {
+    if (e.target === resultsModal) resultsModal.classList.remove('active');
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      let closedModal = false;
+      if (wifiModal.classList.contains('active')) {
+        wifiModal.classList.remove('active');
+        closedModal = true;
+      }
+      if (resultsModal.classList.contains('active')) {
+        resultsModal.classList.remove('active');
+        closedModal = true;
+      }
+      if (closedModal) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }
   });
 
   const scanBtn = document.getElementById('btn-scan-network');
@@ -1427,8 +1576,9 @@ function setupEvents() {
   // Keyboard shortcuts on Remote tab
   window.addEventListener('keydown', (e) => {
     if (state.currentTab !== 'remote') return;
+    if (document.querySelector('.modal-overlay.active')) return;
     const tag = document.activeElement?.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT') return;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
     if (e.key === 'ArrowUp') { e.preventDefault(); sendKey(19); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); sendKey(20); }
