@@ -3,7 +3,7 @@
 export const translations = {
   ru: {
     'brand.title': 'Projector Optimizer',
-    'brand.version': 'Android v1.2.2',
+    'brand.version': 'Android v1.2.3',
     'nav.dashboard': 'Дашборд',
     'nav.debloater': 'Очистка мусора',
     'nav.turbo': 'Турбо & Картинка',
@@ -187,7 +187,7 @@ export const translations = {
 
   en: {
     'brand.title': 'Projector Optimizer',
-    'brand.version': 'Android v1.2.2',
+    'brand.version': 'Android v1.2.3',
     'nav.dashboard': 'Dashboard',
     'nav.debloater': 'Junk Cleaner',
     'nav.turbo': 'Turbo & Picture',

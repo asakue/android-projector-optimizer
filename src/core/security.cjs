@@ -7,6 +7,7 @@ const SERIAL_REGEX = /^[a-zA-Z0-9._:-]+$/;
 const ALLOWED_DOWNLOAD_DOMAINS = [
   'github.com',
   'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
   'github-releases.githubusercontent.com',
   'gitlab.com',
   'aptoide.org',

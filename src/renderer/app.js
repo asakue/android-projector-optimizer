@@ -40,20 +40,35 @@ function showConfirm(message, title = null) {
     msgEl.textContent = message;
     modal.classList.add('active');
 
+    let settled = false;
     const cleanup = (result) => {
+      if (settled) return;
+      settled = true;
       modal.classList.remove('active');
       okBtn.removeEventListener('click', onOk);
       cancelBtn.removeEventListener('click', onCancel);
       closeBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      window.removeEventListener('keydown', onKey);
       resolve(result);
     };
     const onOk = () => cleanup(true);
     const onCancel = () => cleanup(false);
+    const onBackdrop = (e) => { if (e.target === modal) cleanup(false); };
+    const onKey = (e) => { if (e.key === 'Escape') cleanup(false); };
 
     okBtn.addEventListener('click', onOk);
     cancelBtn.addEventListener('click', onCancel);
     closeBtn.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    window.addEventListener('keydown', onKey);
   });
+}
+
+function setButtonLabel(btn, text) {
+  if (!btn) return;
+  const label = btn.querySelector('[data-i18n]') || btn.querySelector('span:last-child') || btn;
+  label.textContent = text;
 }
 
 const state = {
@@ -79,6 +94,8 @@ const state = {
   searchQuery: '',
   isPolling: false,
   isOptimizing: false,
+  isCapturingScreen: false,
+  pendingScreenCapture: false,
   pollTimeoutId: null,
   lastOptimizationResult: null
 };
@@ -671,21 +688,26 @@ async function loadAppsCatalog() {
       progContainer.style.display = 'block';
       textEl.textContent = t('apps.downloading', { percent: 0 });
 
-      const res = await window.electronAPI.installApp(state.currentDevice.serial, appId);
-      btnEl.disabled = false;
-      progContainer.style.display = 'none';
-
-      if (res.success) {
-        textEl.textContent = t('apps.installed');
-        btnEl.className = 'btn btn-primary';
-        showToast(t('apps.installed'), 'success');
-        setTimeout(() => {
-          textEl.textContent = t('apps.install');
-          btnEl.className = 'btn btn-secondary';
-        }, 4000);
-      } else {
+      try {
+        const res = await window.electronAPI.installApp(state.currentDevice.serial, appId);
+        if (res && res.success) {
+          textEl.textContent = t('apps.installed');
+          btnEl.className = 'btn btn-primary';
+          showToast(t('apps.installed'), 'success');
+          setTimeout(() => {
+            textEl.textContent = t('apps.install');
+            btnEl.className = 'btn btn-secondary';
+          }, 4000);
+        } else {
+          textEl.textContent = t('apps.error');
+          showToast(res?.error || res?.output || t('common.error'), 'error');
+        }
+      } catch (err) {
         textEl.textContent = t('apps.error');
-        showToast(res.error || res.output || t('common.error'), 'error');
+        showToast(err.message || t('common.error'), 'error');
+      } finally {
+        btnEl.disabled = false;
+        progContainer.style.display = 'none';
       }
     });
   });
@@ -693,15 +715,28 @@ async function loadAppsCatalog() {
 
 async function captureProjectorScreen() {
   if (!state.currentDevice || state.currentDevice.state !== 'device') return;
-  const res = await window.electronAPI.captureScreen(state.currentDevice.serial);
-  const img = document.getElementById('screen-image');
-  const placeholder = document.getElementById('screen-placeholder');
+  if (state.isCapturingScreen) {
+    state.pendingScreenCapture = true;
+    return;
+  }
+  state.isCapturingScreen = true;
+  try {
+    const res = await window.electronAPI.captureScreen(state.currentDevice.serial);
+    const img = document.getElementById('screen-image');
+    const placeholder = document.getElementById('screen-placeholder');
 
-  if (res && res.success && res.base64) {
-    img.removeAttribute('src');
-    img.src = res.base64;
-    img.style.display = 'block';
-    placeholder.style.display = 'none';
+    if (res && res.success && res.base64) {
+      img.removeAttribute('src');
+      img.src = res.base64;
+      img.style.display = 'block';
+      placeholder.style.display = 'none';
+    }
+  } finally {
+    state.isCapturingScreen = false;
+    if (state.pendingScreenCapture) {
+      state.pendingScreenCapture = false;
+      captureProjectorScreen();
+    }
   }
 }
 
@@ -719,7 +754,7 @@ function generateMarkdownReport() {
   const disabledPkgs = (state.packages || []).filter(p => p.isDisabled);
   const bgPkgs = (state.packages || []).filter(p => p.isBgRestricted);
 
-  return `# Android Projector Optimizer v1.2.2 — Report
+  return `# Android Projector Optimizer v1.2.3 — Report
 
 **Date:** ${dateStr}
 **Model:** ${dev.model || 'Unknown'} (${dev.brand || ''} / ${dev.manufacturer || ''})
@@ -786,8 +821,23 @@ function setupEvents() {
     setLang(nextLang);
     document.getElementById('lang-indicator').textContent = nextLang.toUpperCase();
     document.getElementById('topbar-text').textContent = t(`topbar.${state.currentTab}`);
+    if (state.memoryStats) updateMemoryUI(state.memoryStats);
+    if (state.storageStats) {
+      document.getElementById('kpi-storage-free').textContent = t('kpi.storage_free', { free: state.storageStats.available });
+    }
+    if (state.deviceInfo) {
+      document.getElementById('kpi-res-val').textContent = t('kpi.resolution', { res: state.deviceInfo.displaySize });
+    }
+    if (state.displayDensity) {
+      const densityLabel = document.getElementById('current-density-label');
+      if (densityLabel) {
+        densityLabel.textContent = t('turbo.density_current', { val: state.displayDensity.current }) +
+          (state.displayDensity.isCustom ? ` (${state.displayDensity.physical})` : '');
+      }
+    }
     renderDebloaterPackages();
     loadAppsCatalog();
+    refreshDevices();
   });
 
   // Multi-device selector
@@ -895,7 +945,7 @@ function setupEvents() {
     }
 
     const btn = document.getElementById('btn-hero-quick-boost');
-    btn.textContent = '...';
+    setButtonLabel(btn, '...');
     btn.disabled = true;
     state.isOptimizing = true;
 
@@ -922,7 +972,7 @@ function setupEvents() {
       showToast(err.message, 'error');
     } finally {
       state.isOptimizing = false;
-      btn.textContent = t('hero.btn_boost');
+      setButtonLabel(btn, t('hero.btn_boost'));
       btn.disabled = false;
     }
   });
@@ -957,18 +1007,20 @@ function setupEvents() {
   });
 
   // Quick settings intents
-  document.getElementById('btn-open-bluetooth').addEventListener('click', () => {
-    if (state.currentDevice) window.electronAPI.openBluetoothSettings(state.currentDevice.serial);
-  });
-  document.getElementById('btn-open-sound').addEventListener('click', () => {
-    if (state.currentDevice) window.electronAPI.openSoundSettings(state.currentDevice.serial);
-  });
-  document.getElementById('btn-open-display').addEventListener('click', () => {
-    if (state.currentDevice) window.electronAPI.openDisplaySettings(state.currentDevice.serial);
-  });
-  document.getElementById('btn-open-keystone-dash').addEventListener('click', () => {
-    if (state.currentDevice) window.electronAPI.openKeystoneSettings(state.currentDevice.serial);
-  });
+  const runQuickIntent = async (fn) => {
+    if (!state.currentDevice || state.currentDevice.state !== 'device') {
+      showToast(t('common.connect_first'), 'warning');
+      return;
+    }
+    const res = await fn(state.currentDevice.serial);
+    if (res && res.success === false) {
+      showToast(t('common.error'), 'warning');
+    }
+  };
+  document.getElementById('btn-open-bluetooth').addEventListener('click', () => runQuickIntent(window.electronAPI.openBluetoothSettings));
+  document.getElementById('btn-open-sound').addEventListener('click', () => runQuickIntent(window.electronAPI.openSoundSettings));
+  document.getElementById('btn-open-display').addEventListener('click', () => runQuickIntent(window.electronAPI.openDisplaySettings));
+  document.getElementById('btn-open-keystone-dash').addEventListener('click', () => runQuickIntent(window.electronAPI.openKeystoneSettings));
 
   // Picture Brightness, Sharpness, Contrast & Saturation Sliders
   const brSlider = document.getElementById('brightness-slider');
@@ -1103,7 +1155,7 @@ function setupEvents() {
   document.getElementById('btn-compile-apps').addEventListener('click', async () => {
     if (!state.currentDevice || state.currentDevice.state !== 'device') return;
     const btn = document.getElementById('btn-compile-apps');
-    btn.textContent = '...';
+    setButtonLabel(btn, '...');
     btn.disabled = true;
     try {
       const targets = new Set();
@@ -1119,7 +1171,7 @@ function setupEvents() {
       }
       showToast(`ART speed-profile: ${okCount} / ${targets.size}`, 'success');
     } finally {
-      btn.textContent = t('turbo.btn_dex');
+      setButtonLabel(btn, t('turbo.btn_dex'));
       btn.disabled = false;
     }
   });
@@ -1342,7 +1394,7 @@ function setupEvents() {
       return;
     }
     const btn = document.getElementById('btn-activate-tcpip');
-    btn.textContent = '...';
+    setButtonLabel(btn, '...');
     btn.disabled = true;
     try {
       const res = await window.electronAPI.enableTcpip(state.currentDevice.serial, 5555);
@@ -1350,7 +1402,7 @@ function setupEvents() {
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
-      btn.textContent = t('modal.wifi_activate_tcpip');
+      setButtonLabel(btn, t('modal.wifi_activate_tcpip'));
       btn.disabled = false;
     }
   });

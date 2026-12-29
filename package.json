@@ -1,40 +1,107 @@
 {
   "name": "android-projector-optimizer",
-  "version": "1.2.2",
-  "description": "Android Projector Optimizer - Next-Gen Android Projector Debloater & Optimizer",
+  "version": "1.2.3",
+  "description": "Android Projector Optimizer - Desktop utility for optimizing, debloating, and tuning Android projectors and TV boxes",
   "main": "src/main/main.cjs",
   "scripts": {
     "start": "electron src/main/main.cjs",
     "dev": "electron src/main/main.cjs",
-    "test": "node --test tests/*.test.cjs",
-    "build:portable": "electron-builder --win portable"
+    "test": "node --test tests",
+    "fetch:linux-adb": "node scripts/fetch-linux-adb.js",
+    "build:portable": "electron-builder --win portable",
+    "build:win": "electron-builder --win portable",
+    "build:linux": "node scripts/fetch-linux-adb.js && electron-builder --linux AppImage tar.gz",
+    "build:linux:all": "node scripts/fetch-linux-adb.js && electron-builder --linux AppImage deb tar.gz"
   },
   "build": {
     "appId": "com.androidprojector.optimizer",
     "productName": "Android Projector Optimizer",
+    "compression": "normal",
     "directories": {
       "output": "dist-package"
     },
     "files": [
       "src/**/*",
       "index.html",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "platform-tools",
-        "to": "platform-tools"
-      },
-      {
-        "from": "src/assets",
-        "to": "assets"
-      }
+      "package.json",
+      "build/icon.png"
     ],
     "win": {
-      "target": "portable"
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "platform-tools",
+          "to": "platform-tools",
+          "filter": [
+            "adb.exe",
+            "AdbWinApi.dll",
+            "AdbWinUsbApi.dll",
+            "libwinpthread-1.dll",
+            "NOTICE.txt"
+          ]
+        },
+        {
+          "from": "src/assets",
+          "to": "assets"
+        }
+      ]
     },
     "portable": {
-      "artifactName": "AndroidProjectorOptimizer.exe"
+      "artifactName": "AndroidProjectorOptimizer-win-x64.exe"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Utility",
+      "icon": "build/icon.png",
+      "artifactName": "AndroidProjectorOptimizer-linux-${arch}.${ext}",
+      "maintainer": "asakue <asakue@users.noreply.github.com>",
+      "extraResources": [
+        {
+          "from": "platform-tools-linux",
+          "to": "platform-tools",
+          "filter": [
+            "adb",
+            "NOTICE.txt"
+          ]
+        },
+        {
+          "from": "src/assets",
+          "to": "assets"
+        }
+      ]
+    },
+    "appImage": {
+      "artifactName": "AndroidProjectorOptimizer-linux-x86_64.AppImage"
+    },
+    "deb": {
+      "artifactName": "AndroidProjectorOptimizer-linux-amd64.deb"
     }
   },
   "keywords": [
@@ -48,7 +115,12 @@
     "hy320",
     "wanbo"
   ],
-  "author": "Antigravity & Gurzi",
+  "author": "asakue",
+  "homepage": "https://github.com/asakue/android-projector-optimizer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/asakue/android-projector-optimizer.git"
+  },
   "license": "MIT",
   "devDependencies": {
     "electron": "^33.2.1",

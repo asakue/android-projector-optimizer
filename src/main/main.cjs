@@ -9,6 +9,7 @@ const { isValidIp, isValidPackageName, isPackageProtected, isSafeDownloadUrl } =
 
 const debloatPresets = require('../data/debloat-presets.json');
 const appsCatalog = require('../data/apps-catalog.json');
+const { version: APP_VERSION } = require('../../package.json');
 
 const adb = new AdbManager();
 let stateStore = null;
@@ -57,6 +58,12 @@ function enrichPackages(rawPackages, serial) {
 }
 
 function createWindow() {
+  const iconCandidates = [
+    path.join(__dirname, '../../build/icon.png'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'icon.png') : null
+  ].filter(Boolean);
+  const windowIcon = iconCandidates.find(p => fs.existsSync(p));
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -64,6 +71,7 @@ function createWindow() {
     minHeight: 700,
     backgroundColor: '#090a0d',
     title: 'Android Projector Optimizer',
+    ...(windowIcon ? { icon: windowIcon } : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.cjs'),
       contextIsolation: true,
@@ -119,66 +127,81 @@ function downloadFile(targetUrl, destPath, onProgress, maxRedirects = 5) {
     }
 
     let settled = false;
-    const file = fs.createWriteStream(destPath);
+    let file = null;
 
-    const cleanupFile = (cb) => {
-      try { file.close(() => { try { fs.unlinkSync(destPath); } catch (_) {} cb(); }); }
-      catch (_) { try { fs.unlinkSync(destPath); } catch (_) {} cb(); }
+    const cleanupFile = () => {
+      if (file) {
+        try { file.destroy(); } catch (_) {}
+      }
+      try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch (_) {}
     };
 
     const fail = (err) => {
       if (settled) return;
       settled = true;
-      cleanupFile(() => reject(err));
+      cleanupFile();
+      reject(err);
     };
 
-    file.on('error', (err) => fail(err));
+    const request = https.get(
+      targetUrl,
+      { headers: { 'User-Agent': `AndroidProjectorOptimizer/${APP_VERSION}` } },
+      (response) => {
+        response.on('error', (err) => fail(err));
 
-    const request = https.get(targetUrl, (response) => {
-      response.on('error', (err) => fail(err));
-
-      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        let nextUrl;
-        try {
-          nextUrl = new URL(response.headers.location, targetUrl).toString();
-        } catch (_) {
-          return fail(new Error('Некорректный адрес перенаправления'));
-        }
-        response.resume();
-        if (settled) return;
-        settled = true;
-        cleanupFile(() => {
+        if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+          let nextUrl;
+          try {
+            nextUrl = new URL(response.headers.location, targetUrl).toString();
+          } catch (_) {
+            response.resume();
+            return fail(new Error('Некорректный адрес перенаправления'));
+          }
+          response.resume();
+          if (settled) return;
+          settled = true;
           downloadFile(nextUrl, destPath, onProgress, maxRedirects - 1)
             .then(resolve)
             .catch(reject);
-        });
-        return;
-      }
-
-      if (response.statusCode !== 200) {
-        response.resume();
-        return fail(new Error(`Ошибка сервера загрузки: HTTP ${response.statusCode}`));
-      }
-
-      const totalBytes = parseInt(response.headers['content-length'] || '0', 10);
-      let receivedBytes = 0;
-
-      response.on('data', (chunk) => {
-        receivedBytes += chunk.length;
-        if (totalBytes > 0 && onProgress) {
-          const percent = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
-          onProgress(percent, receivedBytes, totalBytes);
+          return;
         }
-      });
 
-      response.pipe(file);
+        if (response.statusCode !== 200) {
+          response.resume();
+          return fail(new Error(`Ошибка сервера загрузки: HTTP ${response.statusCode}`));
+        }
 
-      file.on('finish', () => {
-        if (settled) return;
-        settled = true;
-        file.close(() => resolve(destPath));
-      });
-    });
+        file = fs.createWriteStream(destPath);
+        let writeFinished = false;
+        file.on('error', (err) => fail(err));
+
+        const totalBytes = parseInt(response.headers['content-length'] || '0', 10);
+        let receivedBytes = 0;
+
+        response.on('data', (chunk) => {
+          receivedBytes += chunk.length;
+          if (totalBytes > 0 && onProgress) {
+            const percent = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
+            onProgress(percent, receivedBytes, totalBytes);
+          }
+        });
+
+        response.pipe(file);
+
+        file.on('finish', () => {
+          writeFinished = true;
+        });
+        file.on('close', () => {
+          if (settled) return;
+          if (writeFinished) {
+            settled = true;
+            resolve(destPath);
+          } else {
+            fail(new Error('Поток записи APK закрыт до завершения загрузки'));
+          }
+        });
+      }
+    );
 
     request.on('error', (err) => fail(err));
     request.setTimeout(45000, () => {
@@ -247,7 +270,8 @@ ipcMain.handle('adb:set-bg-restriction', async (_, { serial, packageName, restri
 ipcMain.handle('adb:batch-restrict-bg', async (_, { serial, packageNames }) => {
   const res = await adb.batchRestrictBackground(serial, packageNames);
   if (res.success && stateStore) {
-    for (const pkg of packageNames) stateStore.recordBgRestriction(serial, pkg, true);
+    const applied = Array.isArray(res.appliedPackages) ? res.appliedPackages : packageNames;
+    for (const pkg of applied) stateStore.recordBgRestriction(serial, pkg, true);
   }
   return res;
 });
@@ -400,7 +424,8 @@ ipcMain.handle('adb:batch-optimize', async (_, { serial, options = {} }) => {
     if (bgTargets.length > 0) {
       const bgRes = await adb.batchRestrictBackground(serial, bgTargets);
       if (stateStore) {
-        for (const pkg of bgTargets) stateStore.recordBgRestriction(serial, pkg, true);
+        const applied = Array.isArray(bgRes.appliedPackages) ? bgRes.appliedPackages : bgTargets;
+        for (const pkg of applied) stateStore.recordBgRestriction(serial, pkg, true);
       }
       steps.push(`Ограничена фоновая работа (appops) для ${bgRes.count} сторонних приложений`);
     }
@@ -524,7 +549,7 @@ ipcMain.handle('adb:open-sound', async (_, serial) => adb.openSoundSettings(seri
 ipcMain.handle('adb:open-display', async (_, serial) => adb.openDisplaySettings(serial));
 
 ipcMain.handle('dialog:select-directory', async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
     title: 'Выберите папку для сохранения APK бэкапов',
     properties: ['openDirectory', 'createDirectory']
   });
@@ -542,7 +567,7 @@ ipcMain.handle('adb:batch-export-apks', async (_, { serial, packageNames, destDi
 });
 
 ipcMain.handle('dialog:save-report', async (_, { content, defaultName }) => {
-  const result = await dialog.showSaveDialog(mainWindow, {
+  const result = await dialog.showSaveDialog(mainWindow || undefined, {
     title: 'Сохранить отчет об оптимизации',
     defaultPath: defaultName || 'Projector_Optimization_Report.md',
     filters: [

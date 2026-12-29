@@ -52,6 +52,8 @@ test('security: shell escaping neutralizes injection characters', () => {
 
 test('security: HTTPS-only download URL validation', () => {
   assert.equal(security.isSafeDownloadUrl('https://github.com/org/repo/releases/download/v1/app.apk'), true);
+  assert.equal(security.isSafeDownloadUrl('https://release-assets.githubusercontent.com/github-production-release-asset/123/app.apk'), true);
+  assert.equal(security.isSafeDownloadUrl('https://objects.githubusercontent.com/test/app.apk'), true);
   assert.equal(security.isSafeDownloadUrl('http://github.com/org/repo/releases/download/v1/app.apk'), false);
   assert.equal(security.isSafeDownloadUrl('https://evil.example.com/a.apk'), false);
 });
@@ -228,4 +230,46 @@ test('discovery helpers return array and close refused port promptly', async () 
   assert.equal(Array.isArray(subnets), true);
   const open = await probePort('127.0.0.1', 59999, 150);
   assert.equal(open, false);
+});
+
+test('regression fixes: zero animation scale, awlog verification, bg restriction, and resourcesPath priority', async () => {
+  const adb = new AdbManager();
+  adb.ensureAmlPqHelper = async () => false;
+
+  // 1. Animation scale 0 must not be coerced to 1.0
+  adb.execShellScript = async () => ({
+    success: true,
+    stdout: '===PROPS===\n[ro.product.model]: [TestBox]\n===ANIM===\nwindow=0\ntransition=0.0\nanimator=0\n'
+  });
+  const snap = await adb.getFullSnapshot('SER1');
+  assert.equal(snap.animations.window, 0);
+  assert.equal(snap.animations.transition, 0);
+  assert.equal(snap.animations.animator, 0);
+
+  // 2. disableAllwinnerLogging must not false-positive when logpersistd=true
+  adb.execShellScript = async () => ({ success: true, stdout: 'logpersistd=true' });
+  const awFail = await adb.disableAllwinnerLogging('SER1');
+  assert.equal(awFail.verified, false);
+
+  adb.execShellScript = async () => ({ success: true, stdout: 'logpersistd=false' });
+  const awOk = await adb.disableAllwinnerLogging('SER1');
+  assert.equal(awOk.verified, true);
+
+  // 3. setBackgroundRestriction must fail verification when shell fails
+  adb.execShellScript = async () => ({ success: false, stdout: '' });
+  const bgFail = await adb.setBackgroundRestriction('SER1', 'com.example.app', false);
+  assert.equal(bgFail.verified, false);
+
+  // 4. resolveAmlPqDexPath prefers process.resourcesPath over dev/asar path
+  const tmpRes = fs.mkdtempSync(path.join(os.tmpdir(), 'apo-res-'));
+  try {
+    const assetsDir = path.join(tmpRes, 'assets');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const fakeDex = path.join(assetsDir, 'aml-pq-cli.dex');
+    fs.writeFileSync(fakeDex, 'dex-test');
+    const resolved = AdbManager.resolveAmlPqDexPath(tmpRes);
+    assert.equal(resolved, fakeDex);
+  } finally {
+    fs.rmSync(tmpRes, { recursive: true, force: true });
+  }
 });
