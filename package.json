@@ -8,10 +8,11 @@
     "dev": "electron src/main/main.cjs",
     "test": "node scripts/run-tests.js",
     "fetch:linux-adb": "node scripts/fetch-linux-adb.js",
-    "build:portable": "electron-builder --win portable",
-    "build:win": "electron-builder --win portable",
+    "build:portable": "node scripts/fetch-win-adb.js && electron-builder --win portable",
+    "build:win": "node scripts/fetch-win-adb.js && electron-builder --win portable",
     "build:linux": "node scripts/fetch-linux-adb.js && electron-builder --linux AppImage tar.gz",
-    "build:linux:all": "node scripts/fetch-linux-adb.js && electron-builder --linux AppImage deb tar.gz"
+    "build:linux:all": "node scripts/fetch-linux-adb.js && electron-builder --linux AppImage deb tar.gz",
+    "fetch:win-adb": "node scripts/fetch-win-adb.js"
   },
   "build": {
     "appId": "com.androidprojector.optimizer",

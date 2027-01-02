@@ -1,7 +1,8 @@
 # Dependencies
 node_modules/
 
-# Downloaded Linux platform-tools (fetched at build time)
+# Downloaded platform-tools (fetched at build time)
+platform-tools/
 platform-tools-linux/
 
 # Production build outputs (upload to GitHub Releases instead!)
